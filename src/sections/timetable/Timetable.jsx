@@ -9,6 +9,10 @@
  * sharing a groupId; saving wipes them all and creates fresh ones.
  *
  * Temp events extend with: { isTemp: true, endDate, notifyAt }.
+ *
+ * Templates: reusable weekly layouts. Built-in defaults come from data.js;
+ * user-saved templates persist under KEYS.TT_TEMPLATES. Applying a template
+ * REPLACES the permanent weekly events (temp one-offs are left alone).
  */
 
 import { useState, useEffect } from 'react'
@@ -20,7 +24,8 @@ import { loadJSON, saveJSON, Storage, KEYS } from '../../storage.js'
 import DayView from './DayView.jsx'
 import EventForm from './EventForm.jsx'
 import TempForm from './TempForm.jsx'
-import { DAYS } from './data.js'
+import TemplateManager from './TemplateManager.jsx'
+import { DAYS, DEFAULT_TEMPLATES, templateToEvents, eventsToTemplate } from './data.js'
 import { rescheduleAll } from './notifications.js'
 
 const KEY_NOTIFY_ON = KEYS.TT_NOTIFY_ON
@@ -31,21 +36,24 @@ export default function Timetable() {
   const [events, setEvents] = useState([])
   const [tempEvents, setTempEvents] = useState([])
   const [goals, setGoals] = useState([])
+  const [userTemplates, setUserTemplates] = useState([])
   const [selectedDay, setSelectedDay] = useState(getTodayDayName())
   const [notifyOn, setNotifyOn] = useState(true)
 
   const [view, setView] = useState('day') // 'day' | 'settings'
   const [modal, setModal] = useState(null) // { type: 'add'|'edit'|'temp', ... }
   const [confirmDel, setConfirmDel] = useState(null) // { ids: [...], label }
+  const [templatesOpen, setTemplatesOpen] = useState(false)
 
   // ── Load on mount ────────────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
-      const [ev, te, n, gl] = await Promise.all([
+      const [ev, te, n, gl, tpl] = await Promise.all([
         loadJSON(KEYS.TT_EVENTS, []),
         loadJSON(KEYS.TT_TEMP, []),
         Storage.get(KEY_NOTIFY_ON),
         loadJSON(KEY_GOALS, []),
+        loadJSON(KEYS.TT_TEMPLATES, []),
       ])
       // Drop expired temp events
       const now = new Date()
@@ -53,6 +61,7 @@ export default function Timetable() {
       setEvents(ev)
       setTempEvents(live)
       setGoals(gl)
+      setUserTemplates(tpl)
       setNotifyOn(n === null ? true : n === 'true')
       setLoaded(true)
     })()
@@ -74,6 +83,7 @@ export default function Timetable() {
   // ── Persist + reschedule notifications ───────────────────────────────────
   useEffect(() => { if (loaded) saveJSON(KEYS.TT_EVENTS, events) }, [events, loaded])
   useEffect(() => { if (loaded) saveJSON(KEYS.TT_TEMP, tempEvents) }, [tempEvents, loaded])
+  useEffect(() => { if (loaded) saveJSON(KEYS.TT_TEMPLATES, userTemplates) }, [userTemplates, loaded])
   useEffect(() => { if (loaded) Storage.set(KEY_NOTIFY_ON, String(notifyOn)) }, [notifyOn, loaded])
   useEffect(() => {
     if (loaded) rescheduleAll(events, tempEvents, notifyOn, goals)
@@ -178,7 +188,27 @@ export default function Timetable() {
     })
   }
 
+  // ── Template handlers ────────────────────────────────────────────────────
+
+  /** Replace the current permanent events with a fresh instantiation. */
+  function handleApplyTemplate(tpl) {
+    setEvents(templateToEvents(tpl))
+    setTemplatesOpen(false)
+    setView('day')
+  }
+
+  /** Snapshot the current permanent events as a new user template. */
+  function handleSaveTemplate(name) {
+    setUserTemplates(prev => [eventsToTemplate(events, name), ...prev])
+  }
+
+  function handleDeleteTemplate(tpl) {
+    setUserTemplates(prev => prev.filter(t => t.id !== tpl.id))
+  }
+
   if (!loaded) return null
+
+  const allTemplates = [...DEFAULT_TEMPLATES, ...userTemplates]
 
   return (
     <div style={S.screen}>
@@ -213,6 +243,8 @@ export default function Timetable() {
         <SettingsView
           notifyOn={notifyOn} setNotifyOn={setNotifyOn}
           eventCount={events.length} tempCount={tempEvents.length}
+          templateCount={allTemplates.length}
+          onOpenTemplates={() => setTemplatesOpen(true)}
         />
       )}
 
@@ -242,6 +274,17 @@ export default function Timetable() {
         />
       )}
 
+      {templatesOpen && (
+        <TemplateManager
+          templates={allTemplates}
+          currentCount={events.length}
+          onApply={handleApplyTemplate}
+          onSaveNew={handleSaveTemplate}
+          onDelete={handleDeleteTemplate}
+          onClose={() => setTemplatesOpen(false)}
+        />
+      )}
+
       {confirmDel && (
         <Confirm
           title="Delete event?"
@@ -257,7 +300,7 @@ export default function Timetable() {
 
 // ── Settings view (in-module, simple) ────────────────────────────────────────
 
-function SettingsView({ notifyOn, setNotifyOn, eventCount, tempCount }) {
+function SettingsView({ notifyOn, setNotifyOn, eventCount, tempCount, templateCount, onOpenTemplates }) {
   return (
     <div style={S.scroll}>
       <div style={{ ...S.card, marginTop: 6 }}>
@@ -276,6 +319,24 @@ function SettingsView({ notifyOn, setNotifyOn, eventCount, tempCount }) {
         </div>
       </div>
 
+      {/* Templates */}
+      <button onClick={onOpenTemplates} style={{
+        ...S.card, width: '100%', textAlign: 'left', cursor: 'pointer',
+        fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: 12,
+        border: `1px solid ${T.border}`, background: T.bg2,
+      }}>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: T.text }}>Templates</div>
+          <div style={{ fontSize: 12, color: T.text3, marginTop: 4, lineHeight: 1.4 }}>
+            Save the current week as a reusable template, or apply one of {templateCount}.
+            Applying replaces your weekly events; one-off events are kept.
+          </div>
+        </div>
+        <div style={{ color: T.text3, transform: 'rotate(180deg)', flexShrink: 0 }}>
+          <Icon name="back" size={18} />
+        </div>
+      </button>
+
       <div style={{ ...S.card }}>
         <div style={{ fontSize: 11, fontWeight: 700, color: T.text3, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 8 }}>
           Stats
@@ -290,14 +351,6 @@ function SettingsView({ notifyOn, setNotifyOn, eventCount, tempCount }) {
             <div style={{ fontSize: 12, color: T.text3 }}>active one-offs</div>
           </div>
         </div>
-      </div>
-
-      <div style={{
-        ...S.card, fontSize: 12, color: T.text3, lineHeight: 1.5,
-      }}>
-        Custom template save/load coming in a later stage. For now, use the global
-        Backup feature in Home → Settings to snapshot your timetable along with the
-        rest of your data.
       </div>
     </div>
   )
