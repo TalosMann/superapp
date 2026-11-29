@@ -7,6 +7,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -39,10 +41,16 @@ public final class CaptureQueue {
             if (r != null && key.equals(r.optString("key"))) return false;
         }
         arr.put(record);
-        // Hard cap so a never-opened app can't grow the prefs file forever.
+        // Cap so a never-opened app can't grow the prefs file forever. Only
+        // companion-app hints are evicted; payments and prompt answers never.
         if (arr.length() > MAX_RECORDS) {
+            List<String> kinds = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject r = arr.optJSONObject(i);
+                kinds.add(r == null ? "app" : r.optString("kind"));
+            }
             JSONArray trimmed = new JSONArray();
-            for (int i = arr.length() - MAX_RECORDS; i < arr.length(); i++) trimmed.put(arr.opt(i));
+            for (int i : QueuePolicy.indicesToKeep(kinds, MAX_RECORDS)) trimmed.put(arr.opt(i));
             arr = trimmed;
         }
         prefs(ctx).edit().putString(KEY_QUEUE, arr.toString()).commit();

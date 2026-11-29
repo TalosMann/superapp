@@ -20,8 +20,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,6 +48,20 @@ public class AlipayNotificationListener extends NotificationListenerService {
     // Companion post times seen by this process; the queue may already have
     // been drained/acked, so the prompt check consults both.
     private final List<Long> recentAppPosts = new ArrayList<>();
+    private final Map<String, Long> lastPostByPkg = new HashMap<>();
+
+    @Override
+    public void onListenerDisconnected() {
+        // Access revoked / service unbound: don't post prompts from a dead listener.
+        handler.removeCallbacksAndMessages(null);
+        super.onListenerDisconnected();
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
@@ -60,7 +76,7 @@ public class AlipayNotificationListener extends NotificationListenerService {
                 String title = str(ex, Notification.EXTRA_TITLE);
                 String text = str(ex, Notification.EXTRA_TEXT);
                 String bigText = str(ex, Notification.EXTRA_BIG_TEXT);
-                String key = sbn.getKey() + "|" + postedAt;
+                String key = QueuePolicy.alipayKey(sbn.getKey(), n.when, postedAt);
                 JSONObject rec = new JSONObject()
                         .put("kind", "alipay").put("key", key).put("postedAt", postedAt)
                         .put("title", title).put("text", text).put("bigText", bigText);
@@ -69,7 +85,10 @@ public class AlipayNotificationListener extends NotificationListenerService {
                 if (added && amount != null && promptEnabled(this)) {
                     handler.postDelayed(() -> maybePrompt(key, postedAt, amount), PROMPT_DELAY_MS);
                 }
-            } else if (isWatched(this, pkg)) {
+            } else if (isWatched(this, pkg) && !QueuePolicy.isIgnorableCompanion(n.flags)) {
+                Long last = lastPostByPkg.get(pkg);
+                if (QueuePolicy.shouldCoalesce(last, postedAt)) return;
+                lastPostByPkg.put(pkg, postedAt);
                 JSONObject rec = new JSONObject()
                         .put("kind", "app").put("key", pkg + "|" + postedAt)
                         .put("pkg", pkg).put("postedAt", postedAt);
@@ -150,7 +169,7 @@ public class AlipayNotificationListener extends NotificationListenerService {
                 : PendingIntent.getActivity(ctx, notifId, launch, immutable | PendingIntent.FLAG_UPDATE_CURRENT);
 
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(ctx.getApplicationInfo().icon)
+                .setSmallIcon(R.drawable.ic_stat_spending)
                 .setContentTitle("¥" + amount + " — what was it?")
                 .setContentText("Tap a category, or open Superapp to choose another")
                 .setPriority(NotificationCompat.PRIORITY_LOW)

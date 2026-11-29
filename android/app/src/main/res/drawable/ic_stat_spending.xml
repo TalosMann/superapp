@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome status-bar icon for the "what was it?" spending prompt (a ¥ sign). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,3h2.6L12,9.4L15.9,3h2.6l-4.9,7.6H17v2h-4v1.6h4v2h-4V21h-2v-4.8H7v-2h4v-1.6H7v-2h3.4z" />
+</vector>
