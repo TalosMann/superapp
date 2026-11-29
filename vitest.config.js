@@ -1,3 +1,6 @@
 process.env.TZ = 'Asia/Shanghai'
 
-export default { test: { include: ['src/**/*.test.js'] } }
+export default {
+  esbuild: { jsx: 'automatic' },
+  test: { include: ['src/**/*.test.{js,jsx}'] },
+}

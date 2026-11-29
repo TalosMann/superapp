@@ -14,7 +14,11 @@ import { T, S } from '../theme.js'
 import { Confirm, ProgressBar, Toggle } from '../shared.jsx'
 import Icon from '../Icon.jsx'
 import { exportBackup, writeNative, pickBackupFile, validateBackup, restoreBackup, getStorageStats } from '../backup.js'
-import { transactionsToCsv, BUILTIN_CATEGORIES } from './finance/data.js'
+import { transactionsToCsv, BUILTIN_CATEGORIES, makeFormatter } from './finance/data.js'
+import BudgetMeter from './finance/BudgetMeter.jsx'
+import { spendingInPeriod, localDateStr } from './finance/budgetPeriods.js'
+import { isCaptureEnabled, openCaptureSettings } from './finance/alipayCapture.js'
+import { FIN_DATA_CHANGED } from './finance/captureSync.js'
 import {
   checkAndRun, getFrequency, setFrequency, getLastAutoBackup,
   pickBackupDirectory, clearBackupDirectory, getBackupDirectoryLabel,
@@ -33,7 +37,7 @@ import { fmtTime, timeToMin, getTodayDayName, fmtDateLong } from '../utils.js'
 import { CATEGORY_BY_ID } from './timetable/data.js'
 import { TIERS } from './goals/data.js'
 
-export default function Home() {
+export default function Home({ onNavigate = () => {} } = {}) {
   const [view, setView] = useState('home') // 'home' | 'settings'
   const [autoBackupToast, setAutoBackupToast] = useState(null)
 
@@ -67,7 +71,7 @@ export default function Home() {
         )}
       </div>
 
-      {view === 'home' && <HomeView />}
+      {view === 'home' && <HomeView onNavigate={onNavigate} />}
       {view === 'settings' && <SettingsView />}
 
       {autoBackupToast && (
@@ -85,7 +89,8 @@ export default function Home() {
 
 // ── Dashboard ───────────────────────────────────────────────────────────────
 
-function HomeView() {
+function HomeView({ onNavigate }) {
+  const [finData, setFinData] = useState(null)
   const [events, setEvents] = useState([])
   const [tempEvents, setTempEvents] = useState([])
   const [goals, setGoals] = useState([])
@@ -93,12 +98,14 @@ function HomeView() {
   const [loaded, setLoaded] = useState(false)
 
   async function refresh() {
-    const [ev, te, gl, gs] = await Promise.all([
+    const [ev, te, gl, gs, fin] = await Promise.all([
       loadJSON(KEYS.TT_EVENTS, []),
       loadJSON(KEYS.TT_TEMP, []),
       loadJSON(KEYS.GOALS_ACTIVE, []),
       loadJSON(KEYS.GYM_SESSIONS, []),
+      loadJSON(KEYS.FIN_DATA, null),
     ])
+    setFinData(fin)
     setEvents(ev)
     setTempEvents(te)
     setGoals(gl)
@@ -110,7 +117,11 @@ function HomeView() {
     refresh()
     function onVis() { if (document.visibilityState === 'visible') refresh() }
     document.addEventListener('visibilitychange', onVis)
-    return () => document.removeEventListener('visibilitychange', onVis)
+    window.addEventListener(FIN_DATA_CHANGED, refresh)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener(FIN_DATA_CHANGED, refresh)
+    }
   }, [])
 
   if (!loaded) return null
@@ -142,6 +153,8 @@ function HomeView() {
   return (
     <div style={S.scroll}>
       <div style={{ fontSize: 13, color: T.text3, marginBottom: 2 }}>{todayStr}</div>
+
+      <DailyBudgetCard finData={finData} onNavigate={onNavigate} />
 
       {/* Hero card — next event or status */}
       <div style={{
@@ -324,6 +337,55 @@ function HomeView() {
         </div>
       )}
     </div>
+  )
+}
+
+// ── Daily budget meter (Alipay live capture feeds it) ───────────────────────
+
+function DailyBudgetCard({ finData, onNavigate }) {
+  const [captureOn, setCaptureOn] = useState(true)
+  useEffect(() => {
+    if (isAndroid()) isCaptureEnabled().then(setCaptureOn)
+  }, [finData])
+
+  const limit = finData?.settings?.dailyBudget
+  const { fmt } = makeFormatter(finData?.settings?.currency || 'USD')
+  const txs = finData?.transactions || []
+  const now = new Date()
+  const spent = spendingInPeriod(txs, 'day', now)
+  const todayLocal = localDateStr(now)
+  const last = txs
+    .filter(t => t.type === 'expense' && t.date === todayLocal)
+    .sort((a, b) => (b.capturedAt || 0) - (a.capturedAt || 0))[0]
+  const lastTime = last?.capturedAt
+    ? new Date(last.capturedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+    : null
+  const sub = last ? `last: ${fmt(last.amount)}${lastTime ? ` at ${lastTime}` : ''}` : null
+
+  const linkStyle = {
+    background: 'none', border: 'none', padding: '4px 4px', font: 'inherit',
+    fontSize: 12, color: T.finance, cursor: 'pointer', textAlign: 'left',
+  }
+
+  return (
+    <>
+      <SectionTitle icon="wallet" label="Today's spending" color={T.finance} />
+      {limit > 0 ? (
+        <BudgetMeter spent={spent} limit={limit} fmt={fmt} sub={sub} onClick={() => onNavigate('finance')} />
+      ) : (
+        <button onClick={() => onNavigate('finance', 'settings')} style={{
+          ...linkStyle, display: 'block', width: '100%', background: T.bg2,
+          border: `1px solid ${T.border}`, borderRadius: 14, padding: 14, marginBottom: 10, fontSize: 13,
+        }}>
+          Set a daily budget →
+        </button>
+      )}
+      {isAndroid() && !captureOn && (
+        <button onClick={openCaptureSettings} style={{ ...linkStyle, marginBottom: 6 }}>
+          Turn on Alipay auto-capture →
+        </button>
+      )}
+    </>
   )
 }
 
