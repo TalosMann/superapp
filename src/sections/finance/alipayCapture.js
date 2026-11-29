@@ -17,7 +17,53 @@
  * notifications.js.
  */
 
-const AMOUNT_RE = /一笔([\d,，.]+)元的(支出|收入)/
+import { isAndroid } from '../../platform.js'
+
+let _plugin = null
+async function plugin() {
+  if (!_plugin) {
+    const { registerPlugin } = await import('@capacitor/core')
+    _plugin = registerPlugin('AlipayCapture')
+  }
+  return _plugin
+}
+
+// ── Native wrapper (no-ops off Android) ─────────────────────────────────────
+
+export async function isCaptureEnabled() {
+  if (!isAndroid()) return false
+  try { return !!(await (await plugin()).isEnabled()).enabled } catch (e) { console.error('[alipayCapture] isEnabled', e); return false }
+}
+
+export async function openCaptureSettings() {
+  if (!isAndroid()) return
+  try { await (await plugin()).openSettings() } catch (e) { console.error('[alipayCapture] openSettings', e) }
+}
+
+export async function drainQueue() {
+  if (!isAndroid()) return []
+  const { records } = await (await plugin()).drain()
+  return records || []
+}
+
+export async function ackQueue(keys) {
+  if (!isAndroid() || !keys.length) return
+  await (await plugin()).ack({ keys })
+}
+
+export async function setWatchedApps(apps) {
+  if (!isAndroid()) return
+  await (await plugin()).setWatchedApps({ apps: apps.map(({ pkg, label }) => ({ pkg, label })) })
+}
+
+export async function setPromptEnabled(enabled) {
+  if (!isAndroid()) return
+  await (await plugin()).setPromptEnabled({ enabled: !!enabled })
+}
+
+// ── Parsing ─────────────────────────────────────────────────────────────────
+
+const AMOUNT_RE =/一笔([\d,，.]+)元的(支出|收入)/
 
 /** Returns { key, amount, capturedAt } for an outgoing payment, else null. */
 export function parseAlipayNotification(rec) {

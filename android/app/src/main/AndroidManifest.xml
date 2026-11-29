@@ -54,12 +54,29 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- Alipay live capture: reads Alipay payment notifications (and only the
+             post time of a few companion apps) — see AlipayNotificationListener. -->
+        <service
+            android:name=".AlipayNotificationListener"
+            android:exported="true"
+            android:label="Superapp Alipay capture"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".SpendingPromptReceiver"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Photo food-logging is optional; don't hide the app from camera-less devices -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
