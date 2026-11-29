@@ -163,3 +163,15 @@ export function syncAlipayCapture(deps) {
   }).finally(() => { _inFlight = null })
   return _inFlight
 }
+
+/**
+ * Patch for a manual edit from the transaction modal. Changing the category
+ * of a live-captured transaction marks it user-set, so later companion-app
+ * guesses (and CSV reconciliation) never overwrite the user's choice.
+ */
+export function applyUserEdit(prev, patch) {
+  if (prev?.source === 'alipay-notif' && patch.categoryId !== prev.categoryId) {
+    return { ...patch, categorySource: 'user' }
+  }
+  return patch
+}

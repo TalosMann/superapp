@@ -9,7 +9,7 @@
 import { useState } from 'react'
 import { T, S } from '../../theme.js'
 import { Modal } from '../../shared.jsx'
-import { todayStr } from '../../utils.js'
+import { localDateStr } from './budgetPeriods.js'
 
 const fieldLabel = { fontSize: 11, fontWeight: 700, color: T.text3, textTransform: 'uppercase', letterSpacing: '.05em', marginBottom: 6, display: 'block' }
 const fieldGroup = { marginBottom: 14 }
@@ -28,9 +28,27 @@ function Field({ label, children }) {
 
 // ── Transaction ──────────────────────────────────────────────────────────────
 
-export function TxModal({ onClose, onSave, categories }) {
+/**
+ * Initial form state. Editing pre-fills from the transaction (previously the
+ * edit modal opened blank and saving overwrote every field). New entries
+ * default to the LOCAL date — todayStr() is UTC, which put pre-8am entries in
+ * China on yesterday and kept them off the daily budget meter.
+ */
+export function txFormInitial(editing, categories, now = new Date()) {
   const expenseCats = categories.filter(c => c.id !== 'income')
-  const [f, sf] = useState({ date: todayStr(), desc: '', amount: '', type: 'expense', categoryId: expenseCats[0]?.id, tags: '' })
+  if (editing) {
+    return {
+      date: editing.date, desc: editing.desc || '', amount: String(editing.amount ?? ''),
+      type: editing.type || 'expense', categoryId: editing.categoryId || expenseCats[0]?.id,
+      tags: (editing.tags || []).join(', '),
+    }
+  }
+  return { date: localDateStr(now), desc: '', amount: '', type: 'expense', categoryId: expenseCats[0]?.id, tags: '' }
+}
+
+export function TxModal({ onClose, onSave, categories, editing }) {
+  const expenseCats = categories.filter(c => c.id !== 'income')
+  const [f, sf] = useState(() => txFormInitial(editing, categories))
   const upd = k => e => sf(p => ({ ...p, [k]: e.target.value }))
   const valid = f.desc.trim() && Number(f.amount) > 0
 
@@ -39,7 +57,7 @@ export function TxModal({ onClose, onSave, categories }) {
   }
 
   return (
-    <Modal title="Add Transaction" onClose={onClose} accent={T.finance}>
+    <Modal title={editing ? 'Edit Transaction' : 'Add Transaction'} onClose={onClose} accent={T.finance}>
       <Field label="Date"><input style={S.input} type="date" value={f.date} onChange={upd('date')} /></Field>
       <Field label="Description"><input style={S.input} placeholder="e.g. Grocery Store" value={f.desc} onChange={upd('desc')} /></Field>
       <Field label="Amount"><input style={S.inputMono} type="number" inputMode="decimal" placeholder="0.00" value={f.amount} onChange={upd('amount')} /></Field>

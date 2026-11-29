@@ -49,7 +49,7 @@ import { importAlipayFile } from './importAlipay.js'
 import { retranslateAlipayTransactions } from './translateAlipay.js'
 import { testApiKey } from './translateApi.js'
 import { isAndroid } from '../../platform.js'
-import { FIN_DATA_CHANGED } from './captureSync.js'
+import { FIN_DATA_CHANGED, applyUserEdit } from './captureSync.js'
 import { SpendingBudgetsCard, AutoCaptureCard, OverallBudgets } from './BudgetSettings.jsx'
 import {
   TxModal, BudgetModal, SavingsModal, ContribModal, DebtModal, BillModal, AssetModal, CategoryModal,
@@ -309,7 +309,7 @@ export default function Finance({ initialTab } = {}) {
 
       {/* Modals */}
       {modal === 'tx' && <TxModal categories={categories} onClose={() => setModal(null)} onSave={tx => { addTx(tx); setModal(null) }} />}
-      {modal?.type === 'editTx' && <TxModal categories={categories} editing={modal.tx} onClose={() => setModal(null)} onSave={patch => { updateTx(modal.tx.id, patch); setModal(null) }} />}
+      {modal?.type === 'editTx' && <TxModal categories={categories} editing={modal.tx} onClose={() => setModal(null)} onSave={patch => { updateTx(modal.tx.id, applyUserEdit(modal.tx, patch)); setModal(null) }} />}
       {modal === 'budget' && <BudgetModal categories={categories} onClose={() => setModal(null)} onSave={b => { addBudget(b); setModal(null) }} />}
       {modal === 'saving' && <SavingsModal onClose={() => setModal(null)} onSave={s => { addSaving(s); setModal(null) }} />}
       {modal?.type === 'contrib' && <ContribModal saving={modal.saving} fmt={fmt} onClose={() => setModal(null)} onSave={amt => { contribSaving(modal.saving.id, amt); setModal(null) }} />}

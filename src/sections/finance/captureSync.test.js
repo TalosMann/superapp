@@ -173,3 +173,21 @@ test('save that silently fails is not acked (read-back check)', async () => {
   expect(f.log.some(x => x.startsWith('ack:') && x.includes('k1'))).toBe(false)
   expect(r.added).toBe(0)
 })
+
+import { applyUserEdit } from './captureSync.js'
+
+test('manual category change on a live tx marks it user-set, so late guesses skip it', () => {
+  const r1 = applyCaptureRecords(fin(), [alipay()], T0 + 1000)
+  const tx = r1.finData.transactions[0]
+  const patch = applyUserEdit(tx, { ...tx, categoryId: 'health' })
+  expect(patch.categorySource).toBe('user')
+  const edited = { ...r1.finData, transactions: [{ ...tx, ...patch }] }
+  const r2 = applyCaptureRecords(edited, [meituan(T0 + 90000)], T0 + 100000)
+  expect(r2.finData.transactions[0]).toMatchObject({ categoryId: 'health', categorySource: 'user' })
+})
+
+test('applyUserEdit leaves non-live and unchanged-category edits alone', () => {
+  expect(applyUserEdit({ categoryId: 'food' }, { categoryId: 'health' })).not.toHaveProperty('categorySource')
+  const live = { source: 'alipay-notif', categoryId: 'other', categorySource: 'none' }
+  expect(applyUserEdit(live, { categoryId: 'other', amount: 5 })).not.toHaveProperty('categorySource')
+})
