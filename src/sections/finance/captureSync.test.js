@@ -114,6 +114,7 @@ function fakeDeps({ stored = fin(), records = [], promptSetting } = {}) {
       setPromptEnabled: async on => { log.push(`prompt:${on}`) },
       notify: () => { log.push('event') },
       now: () => T0 + 1000,
+      exclusive: async fn => { log.push('lock'); try { return await fn() } finally { log.push('unlock') } },
     },
   }
 }
@@ -154,4 +155,21 @@ test('concurrent syncs share one run', async () => {
   const f = fakeDeps({ records: [alipay()] })
   await Promise.all([syncAlipayCapture(f.deps), syncAlipayCapture(f.deps)])
   expect(f.log.filter(x => x === 'drain')).toHaveLength(1)
+})
+
+test('sync runs load, save and ack inside the Drive-sync lock', async () => {
+  const f = fakeDeps({ records: [alipay()] })
+  await syncAlipayCapture(f.deps)
+  const idx = k => f.log.findIndex(x => x.startsWith(k))
+  expect(idx('lock')).toBe(0)
+  expect(idx('load')).toBeGreaterThan(idx('lock'))
+  expect(idx('ack')).toBeLessThan(idx('unlock'))
+})
+
+test('save that silently fails is not acked (read-back check)', async () => {
+  const f = fakeDeps({ records: [alipay()] })
+  f.deps.save = async () => { f.log.push('save') } // Storage.set swallows errors on native
+  const r = await syncAlipayCapture(f.deps)
+  expect(f.log.some(x => x.startsWith('ack:') && x.includes('k1'))).toBe(false)
+  expect(r.added).toBe(0)
 })

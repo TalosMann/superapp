@@ -99,11 +99,12 @@ export function applyCaptureRecords(finData, records, nowMs) {
 export const FIN_DATA_CHANGED = 'fin-data-changed'
 
 async function defaultDeps() {
-  const [{ loadJSON, saveJSON, KEYS }, cap, { COMPANION_APPS }, { isAndroid }] = await Promise.all([
+  const [{ loadJSON, saveJSON, KEYS }, cap, { COMPANION_APPS }, { isAndroid }, { runExclusive }] = await Promise.all([
     import('../../storage.js'),
     import('./alipayCapture.js'),
     import('./companionApps.js'),
     import('../../platform.js'),
+    import('../../syncEngine.js'),
   ])
   return {
     isNative: isAndroid,
@@ -115,6 +116,7 @@ async function defaultDeps() {
     setPromptEnabled: cap.setPromptEnabled,
     notify: () => window.dispatchEvent(new Event(FIN_DATA_CHANGED)),
     now: () => Date.now(),
+    exclusive: runExclusive,
   }
 }
 
@@ -122,27 +124,39 @@ let _inFlight = null
 
 /**
  * Drain the native capture queue into FIN_DATA. Safe to call often (unlock,
- * resume): concurrent calls share one run. Acks only after a successful save.
- * No-op off Android, and before Finance has created FIN_DATA.
+ * resume): concurrent calls share one run. No-op off Android, and before
+ * Finance has created FIN_DATA.
+ *
+ * Runs under the Drive sync mutex (syncEngine.runExclusive) so a pull's
+ * wipe-and-restore can't interleave with load/save/ack. Acks only after the
+ * save is confirmed by reading FIN_DATA back — Storage.set swallows write
+ * errors on native, so "save didn't throw" proves nothing.
  */
 export function syncAlipayCapture(deps) {
   if (_inFlight) return _inFlight
   _inFlight = (async () => {
     const d = deps || await defaultDeps()
     if (!d.isNative()) return { added: 0 }
-    const finData = await d.load()
-    if (!finData) return { added: 0 }
-    await d.setWatchedApps()
-    await d.setPromptEnabled(finData.settings?.capturePromptEnabled !== false)
-    const records = await d.drain()
-    const before = (finData.transactions || []).length
-    const result = applyCaptureRecords(finData, records, d.now())
-    if (result.changed) {
-      await d.save(result.finData)
-      d.notify()
-    }
-    await d.ack(result.ackKeys)
-    return { added: (result.finData.transactions || []).length - before }
+    return d.exclusive(async () => {
+      const finData = await d.load()
+      if (!finData) return { added: 0 }
+      await d.setWatchedApps()
+      await d.setPromptEnabled(finData.settings?.capturePromptEnabled !== false)
+      const records = await d.drain()
+      const before = (finData.transactions || []).length
+      const result = applyCaptureRecords(finData, records, d.now())
+      if (result.changed) {
+        await d.save(result.finData)
+        const readBack = await d.load()
+        if (JSON.stringify(readBack) !== JSON.stringify(result.finData)) {
+          console.error('[captureSync] FIN_DATA save not confirmed — keeping records queued')
+          return { added: 0 }
+        }
+        d.notify()
+      }
+      await d.ack(result.ackKeys)
+      return { added: (result.finData.transactions || []).length - before }
+    })
   })().catch(e => {
     console.error('[captureSync] sync failed', e)
     return { added: 0 }

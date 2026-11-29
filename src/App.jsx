@@ -58,7 +58,7 @@ export default function App() {
         const relocking = bgTimestamp.current && Date.now() - bgTimestamp.current > LOCK_TIMEOUT_MS
         bgTimestamp.current = null
         runResumeSync()
-        // Locked storage can't be written; the unlock effect below syncs instead.
+        // When re-locking, the unlock effect below drains after the PIN instead.
         if (!relocking) syncAlipayCapture()
       }
     })

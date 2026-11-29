@@ -73,6 +73,24 @@ function triggerSync(reason) {
   return syncPromise
 }
 
+/**
+ * Run `fn` while holding the sync mutex: waits for any in-flight Drive sync,
+ * and any sync triggered meanwhile is deferred until `fn` finishes (as a
+ * rerun). Used by Alipay live capture (captureSync.js) so a Drive pull's
+ * wipe-and-restore can never interleave with a capture's load/save/ack —
+ * otherwise a pull could erase captures that were already acked natively.
+ */
+export async function runExclusive(fn) {
+  // Re-check after every wait; check-and-set below happens in one tick.
+  while (syncPromise) { try { await syncPromise } catch { /* sync logs its own errors */ } }
+  const job = Promise.resolve().then(fn)
+  syncPromise = job.catch(() => {}).finally(() => {
+    syncPromise = null
+    if (pendingRerun) { pendingRerun = false; triggerSync('rerun') }
+  })
+  return job
+}
+
 // ── Core algorithm ───────────────────────────────────────────────────────────
 
 async function doSync(reason) {
@@ -129,6 +147,10 @@ async function pullRemote(fileId) {
   const finishedAt = Date.now()
   await Storage.set(KEYS.SYNC_DRIVE_FILE_ID, fileId)
   await Storage.set(KEYS.SYNC_LAST_SYNCED_AT, String(finishedAt))
+  // Mounted screens holding FIN_DATA in memory (Finance, Home) must reload,
+  // or their next persist would overwrite what was just pulled. Same event
+  // name as captureSync.js's FIN_DATA_CHANGED (not imported to avoid a cycle).
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('fin-data-changed'))
   return { ran: true, direction: 'pull' }
 }
 
