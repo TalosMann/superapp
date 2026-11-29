@@ -157,13 +157,17 @@ export default function Finance() {
 
   async function handleImportAlipay(file) {
     const translateOptions = { enabled: data.settings.translateEnabled, apiKey: data.settings.translateApiKey }
-    const { newCategories, toInsert, skipped, totalParsed, apiTranslated } = await importAlipayFile(file, data.categories, data.transactions, translateOptions)
+    const { newCategories, toInsert, skipped, upgrades, totalParsed, apiTranslated } = await importAlipayFile(file, data.categories, data.transactions, translateOptions)
+    const patchById = new Map(upgrades.map(u => [u.id, u.patch]))
     setData(d => ({
       ...d,
       categories: [...d.categories, ...newCategories],
-      transactions: [...d.transactions, ...toInsert],
+      transactions: [
+        ...d.transactions.map(t => patchById.has(t.id) ? { ...t, ...patchById.get(t.id) } : t),
+        ...toInsert,
+      ],
     }))
-    return { added: toInsert.length, skipped, totalParsed, newCategories: newCategories.length, apiTranslated }
+    return { added: toInsert.length, matched: upgrades.length, skipped, totalParsed, newCategories: newCategories.length, apiTranslated }
   }
 
   async function handleRetranslate() {
@@ -713,6 +717,7 @@ function SettingsTab({ data, categories, fmt, totalAssets, onAddAsset, onDeleteA
     try {
       const r = await onImportAlipay(file)
       const parts = [`Imported ${r.added} new transaction${r.added !== 1 ? 's' : ''}`]
+      if (r.matched) parts.push(`${r.matched} matched to live captures`)
       if (r.skipped) parts.push(`skipped ${r.skipped} already imported`)
       if (r.newCategories) parts.push(`added ${r.newCategories} new categor${r.newCategories !== 1 ? 'ies' : 'y'}`)
       if (r.apiTranslated) parts.push(`${r.apiTranslated} translated via API`)

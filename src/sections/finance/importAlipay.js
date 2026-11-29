@@ -126,6 +126,7 @@ export function parseAlipayCsv(text) {
 
     rows.push({
       date: time.split(' ')[0],
+      timestamp: parseCsvTime(time),
       desc: translateDesc(note || rawCategory),
       amount,
       type: kind === '收入' ? 'income' : 'expense',
@@ -185,6 +186,7 @@ export function parseAlipayTransactionDetailCsv(text) {
 
     rows.push({
       date: time.split(' ')[0],
+      timestamp: parseCsvTime(time),
       desc: translateDesc(note || rawCategory),
       amount,
       type: kind === '收入' ? 'income' : 'expense',
@@ -229,19 +231,69 @@ export function resolveCategoriesForImport(rows, existingCategories) {
   return { newCategories, assignment }
 }
 
+/** 'YYYY-MM-DD HH:MM[:SS]' (or with '/') as local epoch ms; null if unparseable. */
+function parseCsvTime(time) {
+  const ms = new Date(time.trim().replace(/\//g, '-').replace(' ', 'T')).getTime()
+  return isNaN(ms) ? null : ms
+}
+
+const RECONCILE_WINDOW_MS = 10 * 60_000
+
+/**
+ * Pair CSV expense rows with live-captured (notification) transactions:
+ * exact amount, timestamps within ±10 min, closest pairs first, each side
+ * used at most once. Returns Map(rowIndex -> liveTx).
+ */
+function matchLiveCaptures(rows, existingTransactions, existingKeys) {
+  const live = existingTransactions.filter(t => t.source === 'alipay-notif' && !t.sourceKey && t.capturedAt)
+  if (!live.length) return new Map()
+  const pairs = []
+  rows.forEach((r, i) => {
+    if (r.type !== 'expense' || r.timestamp == null || existingKeys.has(r.sourceKey)) return
+    for (const t of live) {
+      if (Math.abs(t.amount - r.amount) >= 0.005) continue
+      const dist = Math.abs(t.capturedAt - r.timestamp)
+      if (dist <= RECONCILE_WINDOW_MS) pairs.push({ i, t, dist })
+    }
+  })
+  pairs.sort((a, b) => a.dist - b.dist)
+  const byRow = new Map(), usedTx = new Set()
+  for (const { i, t } of pairs) {
+    if (byRow.has(i) || usedTx.has(t.id)) continue
+    byRow.set(i, t)
+    usedTx.add(t.id)
+  }
+  return byRow
+}
+
 /**
  * Build final transaction objects from parsed rows, deduped against
- * existing transactions by sourceKey.
+ * existing transactions by sourceKey. Rows that match a live-captured
+ * transaction (see matchLiveCaptures) upgrade it in place instead of being
+ * inserted — CSV merchant name always wins; CSV category wins unless the
+ * user picked one via the one-tap prompt.
  *
- * Returns { toInsert: [...], skipped: number }
+ * Returns { toInsert: [...], skipped: number, upgrades: [{ id, patch }] }
  */
 export function buildImportTransactions(rows, assignment, existingTransactions) {
   const existingKeys = new Set(existingTransactions.filter(t => t.sourceKey).map(t => t.sourceKey))
+  const matches = matchLiveCaptures(rows, existingTransactions, existingKeys)
   const toInsert = []
+  const upgrades = []
   let skipped = 0
 
-  for (const r of rows) {
+  for (const [i, r] of rows.entries()) {
     if (existingKeys.has(r.sourceKey)) { skipped++; continue }
+    const liveTx = matches.get(i)
+    if (liveTx) {
+      const patch = { sourceKey: r.sourceKey, desc: r.desc, source: 'alipay', reconciled: true }
+      if (liveTx.categorySource !== 'user') {
+        patch.categoryId = assignment.get(r.rawCategory) || 'other'
+        patch.categorySource = 'csv'
+      }
+      upgrades.push({ id: liveTx.id, patch })
+      continue
+    }
     toInsert.push({
       id: uid('tx'),
       date: r.date,
@@ -254,7 +306,7 @@ export function buildImportTransactions(rows, assignment, existingTransactions) 
       sourceKey: r.sourceKey,
     })
   }
-  return { toInsert, skipped }
+  return { toInsert, skipped, upgrades }
 }
 
 /**
@@ -281,7 +333,7 @@ export async function importAlipayFile(file, existingCategories, existingTransac
     throw new Error('Could not recognize this file as an Alipay export (checked both the transaction-detail and cashbook header formats) — is this the right file?')
   }
   const { newCategories, assignment } = resolveCategoriesForImport(rows, existingCategories)
-  const { toInsert, skipped } = buildImportTransactions(rows, assignment, existingTransactions)
+  const { toInsert, skipped, upgrades } = buildImportTransactions(rows, assignment, existingTransactions)
 
   let apiTranslated = 0
   if (translateOptions.enabled && translateOptions.apiKey) {
@@ -294,5 +346,5 @@ export async function importAlipayFile(file, existingCategories, existingTransac
     }
   }
 
-  return { newCategories, toInsert, skipped, totalParsed: rows.length, apiTranslated }
+  return { newCategories, toInsert, skipped, upgrades, totalParsed: rows.length, apiTranslated }
 }
