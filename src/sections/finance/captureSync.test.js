@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest'
-import { applyCaptureRecords } from './captureSync.js'
+import { applyCaptureRecords, syncAlipayCapture } from './captureSync.js'
 
 const fin = (tx = []) => ({ transactions: tx, captureLog: [], settings: {} })
 const T0 = Date.parse('2026-11-28T07:30:00+08:00')
@@ -94,4 +94,64 @@ test('unparsed alipay goes to captureLog, capped at 50', () => {
 test('missing captureLog field is tolerated', () => {
   const { finData } = applyCaptureRecords({ transactions: [], settings: {} }, [alipay('u', T0, 'x')], T0)
   expect(finData.captureLog).toHaveLength(1)
+})
+
+// ── syncAlipayCapture orchestration (deps injected) ─────────────────────────
+
+function fakeDeps({ stored = fin(), records = [], promptSetting } = {}) {
+  const log = []
+  let data = promptSetting === undefined ? stored : { ...stored, settings: { capturePromptEnabled: promptSetting } }
+  return {
+    log,
+    get data() { return data },
+    deps: {
+      isNative: () => true,
+      load: async () => { log.push('load'); return data },
+      save: async d => { log.push('save'); data = d },
+      drain: async () => { log.push('drain'); return records },
+      ack: async keys => { log.push(`ack:${keys.join(',')}`) },
+      setWatchedApps: async () => { log.push('watched') },
+      setPromptEnabled: async on => { log.push(`prompt:${on}`) },
+      notify: () => { log.push('event') },
+      now: () => T0 + 1000,
+    },
+  }
+}
+
+test('sync saves before acking and fires the change event', async () => {
+  const f = fakeDeps({ records: [alipay()] })
+  const r = await syncAlipayCapture(f.deps)
+  expect(r.added).toBe(1)
+  expect(f.data.transactions).toHaveLength(1)
+  const i = k => f.log.findIndex(x => x.startsWith(k))
+  expect(i('save')).toBeLessThan(i('ack'))
+  expect(f.log).toContain('event')
+  expect(f.log).toContain('ack:k1')
+})
+
+test('sync with nothing new does not save or fire event', async () => {
+  const f = fakeDeps({ records: [] })
+  await syncAlipayCapture(f.deps)
+  expect(f.log).not.toContain('save')
+  expect(f.log).not.toContain('event')
+})
+
+test('sync pushes prompt setting (default on, respects off)', async () => {
+  const on = fakeDeps(); await syncAlipayCapture(on.deps)
+  expect(on.log).toContain('prompt:true')
+  const off = fakeDeps({ promptSetting: false }); await syncAlipayCapture(off.deps)
+  expect(off.log).toContain('prompt:false')
+})
+
+test('sync is a no-op before Finance data exists', async () => {
+  const f = fakeDeps({ stored: null, records: [alipay()] })
+  const r = await syncAlipayCapture(f.deps)
+  expect(r.added).toBe(0)
+  expect(f.log).not.toContain('drain')
+})
+
+test('concurrent syncs share one run', async () => {
+  const f = fakeDeps({ records: [alipay()] })
+  await Promise.all([syncAlipayCapture(f.deps), syncAlipayCapture(f.deps)])
+  expect(f.log.filter(x => x === 'drain')).toHaveLength(1)
 })

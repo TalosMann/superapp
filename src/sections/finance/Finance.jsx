@@ -49,6 +49,7 @@ import { importAlipayFile } from './importAlipay.js'
 import { retranslateAlipayTransactions } from './translateAlipay.js'
 import { testApiKey } from './translateApi.js'
 import { isAndroid } from '../../platform.js'
+import { FIN_DATA_CHANGED } from './captureSync.js'
 import {
   TxModal, BudgetModal, SavingsModal, ContribModal, DebtModal, BillModal, AssetModal, CategoryModal,
 } from './FinanceModals.jsx'
@@ -66,10 +67,10 @@ const TABS = [
   { id: 'settings',     label: 'Settings' },
 ]
 
-export default function Finance() {
+export default function Finance({ initialTab } = {}) {
   const [loaded, setLoaded] = useState(false)
   const [data, setData] = useState(null)
-  const [tab, setTab] = useState('dashboard')
+  const [tab, setTab] = useState(initialTab || 'dashboard')
   const [modal, setModal] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null) // { kind, id, label }
 
@@ -80,6 +81,18 @@ export default function Finance() {
       setData(existing || buildSeedData())
       setLoaded(true)
     })()
+  }, [])
+
+  // ── Reload when Alipay live capture writes FIN_DATA behind our back ──────
+  // (captureSync.js saves then fires this event; without reloading, the next
+  // persist below would overwrite the new transactions with stale state.)
+  useEffect(() => {
+    async function reload() {
+      const fresh = await loadJSON(KEYS.FIN_DATA, null)
+      if (fresh) setData(fresh)
+    }
+    window.addEventListener(FIN_DATA_CHANGED, reload)
+    return () => window.removeEventListener(FIN_DATA_CHANGED, reload)
   }, [])
 
   // ── Persist on every change ──────────────────────────────────────────────

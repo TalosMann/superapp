@@ -22,6 +22,7 @@ import Analysis from './sections/Analysis.jsx'
 import LockScreen from './LockScreen.jsx'
 import { completeAuth, runResumeSync } from './syncEngine.js'
 import { isAndroid } from './platform.js'
+import { syncAlipayCapture } from './sections/finance/captureSync.js'
 
 const TABS = [
   { id: 'home',      label: 'Home',      icon: 'dashboard', color: T.accent    },
@@ -38,6 +39,8 @@ const LOCK_TIMEOUT_MS = 60 * 60_000 // re-lock after 1hr in the background
 
 export default function App() {
   const [tab, setTab] = useState('home')
+  const [financeTab, setFinanceTab] = useState(null) // Finance sub-tab to open on next mount
+  const navigate = (to, sub) => { setFinanceTab(sub || null); setTab(to) }
   const onNative = isAndroid()
   // Web/dev: never locked at all (matches existing storage.js bypass pattern).
   const [unlocked, setUnlocked] = useState(!onNative)
@@ -52,8 +55,11 @@ export default function App() {
         if (bgTimestamp.current && Date.now() - bgTimestamp.current > LOCK_TIMEOUT_MS) {
           setUnlocked(false)
         }
+        const relocking = bgTimestamp.current && Date.now() - bgTimestamp.current > LOCK_TIMEOUT_MS
         bgTimestamp.current = null
         runResumeSync()
+        // Locked storage can't be written; the unlock effect below syncs instead.
+        if (!relocking) syncAlipayCapture()
       }
     })
     return () => { sub.then(h => h.remove()).catch(() => {}) }
@@ -66,6 +72,9 @@ export default function App() {
     const sub = CapApp.addListener('appUrlOpen', ({ url }) => { completeAuth(url) })
     return () => { sub.then(h => h.remove()).catch(() => {}) }
   }, [onNative])
+
+  // Alipay live capture: drain queued notifications once storage is unlocked.
+  useEffect(() => { if (unlocked) syncAlipayCapture() }, [unlocked])
 
   useEffect(() => {
     if (onNative) return
@@ -81,9 +90,9 @@ export default function App() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: T.bg }}>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        {tab === 'home'      && <Home />}
+        {tab === 'home'      && <Home onNavigate={navigate} />}
         {tab === 'timetable' && <Timetable />}
-        {tab === 'finance'   && <Finance />}
+        {tab === 'finance'   && <Finance initialTab={financeTab} />}
         {tab === 'nutrition' && <Nutrition />}
         {tab === 'gym'       && <Gym />}
         {tab === 'goals'     && <Goals />}
@@ -99,7 +108,7 @@ export default function App() {
         {TABS.map(t => {
           const active = tab === t.id
           return (
-            <button key={t.id} onClick={() => setTab(t.id)} style={{
+            <button key={t.id} onClick={() => navigate(t.id)} style={{
               flex: 1, background: 'transparent', border: 'none',
               padding: '10px 4px 8px', cursor: 'pointer', fontFamily: 'inherit',
               display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
