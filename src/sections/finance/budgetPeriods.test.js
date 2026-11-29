@@ -48,3 +48,15 @@ test('budgetStatus thresholds', () => {
   expect(budgetStatus(10, null)).toBeNull()
   expect(budgetStatus(10, 0)).toBeNull()
 })
+
+import { parseBudgetInput } from './budgetPeriods.js'
+test('parseBudgetInput: empty/invalid/non-positive -> null, numbers kept', () => {
+  expect(parseBudgetInput('')).toBeNull()
+  expect(parseBudgetInput('  ')).toBeNull()
+  expect(parseBudgetInput('abc')).toBeNull()
+  expect(parseBudgetInput('0')).toBeNull()
+  expect(parseBudgetInput('-5')).toBeNull()
+  expect(parseBudgetInput('150')).toBe(150)
+  expect(parseBudgetInput(' 99.5 ')).toBe(99.5)
+  expect(parseBudgetInput('1,500')).toBe(1500)
+})

@@ -55,3 +55,9 @@ export function budgetStatus(spent, limit) {
   const state = pct >= 100 ? 'over' : pct >= WARN_PCT ? 'warn' : 'ok'
   return { pct, state, remaining: Math.round((limit - spent) * 100) / 100 }
 }
+
+/** Settings input -> positive number, or null (= no budget). */
+export function parseBudgetInput(str) {
+  const n = parseFloat(String(str ?? '').replace(/[,，\s]/g, ''))
+  return isNaN(n) || n <= 0 ? null : n
+}

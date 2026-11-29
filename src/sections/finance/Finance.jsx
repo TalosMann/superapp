@@ -50,6 +50,7 @@ import { retranslateAlipayTransactions } from './translateAlipay.js'
 import { testApiKey } from './translateApi.js'
 import { isAndroid } from '../../platform.js'
 import { FIN_DATA_CHANGED } from './captureSync.js'
+import { SpendingBudgetsCard, AutoCaptureCard, OverallBudgets } from './BudgetSettings.jsx'
 import {
   TxModal, BudgetModal, SavingsModal, ContribModal, DebtModal, BillModal, AssetModal, CategoryModal,
 } from './FinanceModals.jsx'
@@ -274,6 +275,7 @@ export default function Finance({ initialTab } = {}) {
         )}
         {tab === 'budgets' && (
           <Budgets budgetHealthArr={budgetHealthArr} fmt={fmt}
+            overall={<OverallBudgets transactions={data.transactions} settings={data.settings} fmt={fmt} />}
             onAdd={() => setModal('budget')} onDelete={b => requestDelete('budget', b.id, b.cat.name)} />
         )}
         {tab === 'income' && (
@@ -301,7 +303,7 @@ export default function Finance({ initialTab } = {}) {
             onAddAsset={() => setModal('asset')} onDeleteAsset={a => requestDelete('asset', a.id, a.name)}
             onAddCategory={() => setModal('category')} onDeleteCategory={c => requestDelete('category', c.id, c.name)}
             onSetCurrency={setCurrency} onClear={clearData} onImportAlipay={handleImportAlipay} onRetranslate={handleRetranslate}
-            onSetTranslateSettings={setTranslateSettings} />
+            onSetTranslateSettings={setTranslateSettings} onSetSettings={setTranslateSettings} />
         )}
       </div>
 
@@ -514,11 +516,12 @@ function Transactions({ txs, categories, fmt, onAdd, onEdit, onDelete }) {
 
 // ── Budgets ──────────────────────────────────────────────────────────────────
 
-function Budgets({ budgetHealthArr, fmt, onAdd, onDelete }) {
+function Budgets({ budgetHealthArr, fmt, onAdd, onDelete, overall }) {
   return (
     <div>
+      <div style={{ marginTop: 4 }}>{overall}</div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, marginBottom: 14 }}>
-        <div style={{ fontSize: 13, color: T.text3 }}>Monthly tracking</div>
+        <div style={{ fontSize: 13, color: T.text3 }}>Category budgets · monthly</div>
         <AddBtn onClick={onAdd} label="Add" />
       </div>
       {budgetHealthArr.length === 0 && <EmptyState icon="target" title="No budgets yet" hint="Add a category budget to start tracking." />}
@@ -701,7 +704,7 @@ function Bills({ bills, fmt, onAdd, onDelete }) {
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
-function SettingsTab({ data, categories, fmt, totalAssets, onAddAsset, onDeleteAsset, onAddCategory, onDeleteCategory, onSetCurrency, onClear, onImportAlipay, onRetranslate, onSetTranslateSettings }) {
+function SettingsTab({ data, categories, fmt, totalAssets, onAddAsset, onDeleteAsset, onAddCategory, onDeleteCategory, onSetCurrency, onClear, onImportAlipay, onRetranslate, onSetTranslateSettings, onSetSettings }) {
   const [confirmClear, setConfirmClear] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
@@ -776,6 +779,9 @@ function SettingsTab({ data, categories, fmt, totalAssets, onAddAsset, onDeleteA
           {Object.keys(SYMS).map(c => <option key={c} value={c}>{c} ({SYMS[c]})</option>)}
         </select>
       </div>
+
+      <SpendingBudgetsCard settings={data.settings} sym={SYMS[data.settings?.currency || 'USD'] || '$'} onSetSettings={onSetSettings} />
+      <AutoCaptureCard settings={data.settings} captureLog={data.captureLog} onSetSettings={onSetSettings} />
 
       <div style={{ ...S.card, padding: 16, marginBottom: 12 }}>
         <div style={{ fontWeight: 700, color: T.text2, marginBottom: 4, fontSize: 13 }}>Import Alipay statement</div>
