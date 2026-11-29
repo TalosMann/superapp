@@ -20,6 +20,7 @@ import { Preferences } from '@capacitor/preferences'
 
 const PIN_HASH_KEY = 'personal.pin.hash'
 const PIN_SALT_KEY = 'personal.pin.salt'
+const LOCK_SKIPPED_KEY = 'personal.pin.lockSkipped'
 
 const PBKDF2_ITERATIONS = 100_000
 
@@ -62,6 +63,7 @@ export async function setupPin(pin) {
   const hash = await deriveHash(pin, saltBytes)
   await Preferences.set({ key: PIN_SALT_KEY, value: bytesToHex(saltBytes) })
   await Preferences.set({ key: PIN_HASH_KEY, value: hash })
+  await Preferences.remove({ key: LOCK_SKIPPED_KEY }) // turning a PIN on always cancels a prior "no lock" choice
 }
 
 /**
@@ -79,11 +81,26 @@ export async function verifyPin(pin) {
 }
 
 /**
- * Remove the stored PIN entirely. Not currently exposed in the UI (no
- * "disable lock screen" option) but kept available — e.g. useful for a
- * future "reset" flow, or for testing.
+ * Remove the stored PIN entirely. Used both by the "turn off PIN lock"
+ * setting and as a building block for a future "reset" flow.
  */
 export async function clearPin() {
   await Preferences.remove({ key: PIN_HASH_KEY })
   await Preferences.remove({ key: PIN_SALT_KEY })
+}
+
+/**
+ * Whether the person explicitly chose to run without a PIN (as opposed to
+ * just not having gotten to setup yet — see LockScreen.jsx's 'setup' mode).
+ * Distinct from hasPinSet()==false so a skipped setup doesn't re-prompt on
+ * every launch.
+ */
+export async function isLockSkipped() {
+  const res = await Preferences.get({ key: LOCK_SKIPPED_KEY })
+  return res.value === 'true'
+}
+
+export async function setLockSkipped(skipped) {
+  if (skipped) await Preferences.set({ key: LOCK_SKIPPED_KEY, value: 'true' })
+  else await Preferences.remove({ key: LOCK_SKIPPED_KEY })
 }

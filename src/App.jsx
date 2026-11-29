@@ -9,7 +9,6 @@
  */
 
 import { useState, useEffect, useRef } from 'react'
-import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import { T, S } from './theme.js'
 import Icon from './Icon.jsx'
@@ -19,7 +18,10 @@ import Timetable from './sections/timetable/Timetable.jsx'
 import Goals from './sections/goals/Goals.jsx'
 import Gym from './sections/gym/Gym.jsx'
 import Finance from './sections/finance/Finance.jsx'
+import Analysis from './sections/Analysis.jsx'
 import LockScreen from './LockScreen.jsx'
+import { completeAuth, runResumeSync } from './syncEngine.js'
+import { isAndroid } from './platform.js'
 
 const TABS = [
   { id: 'home',      label: 'Home',      icon: 'dashboard', color: T.accent    },
@@ -28,14 +30,15 @@ const TABS = [
   { id: 'nutrition', label: 'Nutrition', icon: 'fork',      color: T.nutrition },
   { id: 'gym',       label: 'Gym',       icon: 'dumbbell',  color: T.gym       },
   { id: 'goals',     label: 'Goals',     icon: 'target',    color: T.goals     },
+  { id: 'analysis',  label: 'Analysis',  icon: 'sparkle',   color: T.analysis  },
 ]
 
-const BUILT_TABS = ['home', 'timetable', 'finance', 'nutrition', 'goals', 'gym']
-const LOCK_TIMEOUT_MS = 30_000 // re-lock after 30s in the background
+const BUILT_TABS = ['home', 'timetable', 'finance', 'nutrition', 'goals', 'gym', 'analysis']
+const LOCK_TIMEOUT_MS = 60 * 60_000 // re-lock after 1hr in the background
 
 export default function App() {
   const [tab, setTab] = useState('home')
-  const onNative = Capacitor.isNativePlatform()
+  const onNative = isAndroid()
   // Web/dev: never locked at all (matches existing storage.js bypass pattern).
   const [unlocked, setUnlocked] = useState(!onNative)
   const bgTimestamp = useRef(null)
@@ -50,9 +53,25 @@ export default function App() {
           setUnlocked(false)
         }
         bgTimestamp.current = null
+        runResumeSync()
       }
     })
     return () => { sub.then(h => h.remove()).catch(() => {}) }
+  }, [onNative])
+
+  // OAuth redirect (com.superapp.app:/oauth2redirect) lands here via
+  // Capacitor's deep-link handling — see AndroidManifest.xml's intent-filter.
+  useEffect(() => {
+    if (!onNative) return
+    const sub = CapApp.addListener('appUrlOpen', ({ url }) => { completeAuth(url) })
+    return () => { sub.then(h => h.remove()).catch(() => {}) }
+  }, [onNative])
+
+  useEffect(() => {
+    if (onNative) return
+    const onVisible = () => { if (document.visibilityState === 'visible') runResumeSync() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
   }, [onNative])
 
   if (onNative && !unlocked) {
@@ -68,6 +87,7 @@ export default function App() {
         {tab === 'nutrition' && <Nutrition />}
         {tab === 'gym'       && <Gym />}
         {tab === 'goals'     && <Goals />}
+        {tab === 'analysis'  && <Analysis />}
         {!BUILT_TABS.includes(tab) && <Stub tab={tab} />}
       </div>
 

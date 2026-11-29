@@ -18,6 +18,10 @@ import { Modal, Toggle, ProgressBar, EmptyState, Stat, Confirm } from '../shared
 import Icon from '../Icon.jsx'
 import { uid, todayStr, fmtDate, fmtDateLong, lastNDays, fmtNum, pct } from '../utils.js'
 import { loadJSON, saveJSON, KEYS } from '../storage.js'
+import { Camera, CameraResultType, CameraSource } from '@capacitor/camera'
+import { isAndroid } from '../platform.js'
+import { getGlobalSettings } from '../settings.js'
+import { analyzeFoodPhoto } from '../claudeApi.js'
 
 const MEAL_SLOTS = [
   { id: 'breakfast', label: 'Breakfast', icon: 'cup' },
@@ -612,8 +616,50 @@ function SettingsView({ targets, setTargets, onBack }) {
 // ── Add Item Modal ──────────────────────────────────────────────────────────
 
 function AddItemModal({ slot, foods, onSave, onSaveFood, onClose }) {
-  const [mode, setMode] = useState('quick') // 'quick' | 'library'
+  const [mode, setMode] = useState('quick') // 'quick' | 'library' | 'photo'
   const [search, setSearch] = useState('')
+
+  // Photo mode: a Claude vision estimate that hands off into Quick add for review
+  const [claudeKey, setClaudeKey] = useState(null) // null = not loaded yet, '' = not configured
+  const [photoState, setPhotoState] = useState('idle') // 'idle' | 'loading' | 'error'
+  const [photoError, setPhotoError] = useState('')
+  const [fromPhoto, setFromPhoto] = useState(false)
+
+  useEffect(() => {
+    getGlobalSettings().then(s => setClaudeKey(s.claudeEnabled && s.claudeApiKey ? s.claudeApiKey : ''))
+  }, [])
+
+  // Never auto-saves: the estimate lands in the same editable Quick add
+  // fields, and nothing is logged until the person taps Add themselves.
+  async function handlePhoto() {
+    setPhotoState('loading'); setPhotoError('')
+    try {
+      const photo = await Camera.getPhoto({
+        resultType: CameraResultType.Base64,
+        // Prompt = native Camera/Photos chooser on Android. Elsewhere (web /
+        // Electron) the plugin's camera UI needs extra PWA elements, so use
+        // the plain file picker there instead.
+        source: isAndroid() ? CameraSource.Prompt : CameraSource.Photos,
+        quality: 70,
+        width: 1024,
+        allowEditing: false,
+      })
+      if (!photo.base64String) throw new Error('No image data came back from the camera')
+      const est = await analyzeFoodPhoto(photo.base64String, `image/${photo.format || 'jpeg'}`, claudeKey)
+      setName(est.name)
+      setGrams(String(Math.round(est.grams)))
+      setCal(String(Math.round(est.cal)))
+      setProtein(String(Math.round(est.protein * 10) / 10))
+      setFromPhoto(true)
+      setPhotoState('idle')
+      setMode('quick')
+    } catch (e) {
+      // Backing out of the camera/gallery picker isn't an error.
+      if (/cancel/i.test(e?.message || '')) { setPhotoState('idle'); return }
+      setPhotoError(e?.message || 'Something went wrong')
+      setPhotoState('error')
+    }
+  }
 
   // Quick add fields
   const [name, setName] = useState('')
@@ -662,7 +708,7 @@ function AddItemModal({ slot, foods, onSave, onSaveFood, onClose }) {
   }
 
   function resetQuickFields() {
-    setName(''); setGrams(''); setCal(''); setProtein('')
+    setName(''); setGrams(''); setCal(''); setProtein(''); setFromPhoto(false)
     // Leave saveToLib as the user left it — they likely want consistent behavior
     // across a chain of similar items.
   }
@@ -741,6 +787,7 @@ function AddItemModal({ slot, foods, onSave, onSaveFood, onClose }) {
         {[
           { id: 'quick', label: 'Quick add' },
           { id: 'library', label: `From library (${foods.length})` },
+          { id: 'photo', label: 'Photo' },
         ].map(m => (
           <button key={m.id} onClick={() => setMode(m.id)} style={{
             flex: 1, background: mode === m.id ? T.bg3 : 'transparent',
@@ -765,6 +812,15 @@ function AddItemModal({ slot, foods, onSave, onSaveFood, onClose }) {
 
       {mode === 'quick' ? (
         <>
+          {fromPhoto && (
+            <div style={{
+              background: T.bg3, border: `1px solid ${T.nutrition}`, color: T.text2,
+              padding: '8px 12px', borderRadius: 8, fontSize: 12, lineHeight: 1.4, marginBottom: 4,
+            }}>
+              Estimated by Claude from your photo — these are guesses, so check
+              and edit them before adding.
+            </div>
+          )}
           <label style={S.label}>Name</label>
           <input ref={nameRef} style={S.input} value={name}
             onChange={e => setName(e.target.value)}
@@ -812,6 +868,37 @@ function AddItemModal({ slot, foods, onSave, onSaveFood, onClose }) {
               opacity: name.trim() ? 1 : 0.5,
             }}>Add &amp; close</button>
         </>
+      ) : mode === 'photo' ? (
+        <div style={{ textAlign: 'center', padding: '24px 4px 8px' }}>
+          {claudeKey === null ? null : !claudeKey ? (
+            <>
+              <div style={{ color: T.text4, marginBottom: 10 }}><Icon name="sparkle" size={40} stroke={1.5} /></div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: T.text2, marginBottom: 6 }}>Set up Claude first</div>
+              <div style={{ fontSize: 13, color: T.text3, lineHeight: 1.5 }}>
+                Add your Claude API key in Home → Settings to estimate calories
+                and protein from a photo.
+              </div>
+            </>
+          ) : photoState === 'loading' ? (
+            <div style={{ fontSize: 14, color: T.text3, padding: '24px 0' }}>Analyzing photo…</div>
+          ) : (
+            <>
+              <div style={{ fontSize: 13, color: T.text3, lineHeight: 1.5, marginBottom: 16 }}>
+                Take or choose a photo of your food. Claude estimates the
+                calories and protein, and you get to check and edit the numbers
+                before anything is added.
+              </div>
+              {photoState === 'error' && (
+                <div style={{ fontSize: 13, color: T.bad, lineHeight: 1.4, marginBottom: 14 }}>
+                  {photoError}
+                </div>
+              )}
+              <button onClick={handlePhoto} style={{
+                ...S.btnPrimary, background: T.nutrition, color: '#1a1208',
+              }}>{photoState === 'error' ? 'Try again' : 'Take or choose photo'}</button>
+            </>
+          )}
+        </div>
       ) : (
         <>
           <input ref={searchRef} style={S.input} value={search}

@@ -48,7 +48,7 @@ import { exportNative } from '../../backup.js'
 import { importAlipayFile } from './importAlipay.js'
 import { retranslateAlipayTransactions } from './translateAlipay.js'
 import { testApiKey } from './translateApi.js'
-import { Capacitor } from '@capacitor/core'
+import { isAndroid } from '../../platform.js'
 import {
   TxModal, BudgetModal, SavingsModal, ContribModal, DebtModal, BillModal, AssetModal, CategoryModal,
 } from './FinanceModals.jsx'
@@ -693,7 +693,7 @@ function SettingsTab({ data, categories, fmt, totalAssets, onAddAsset, onDeleteA
   const [keyInput, setKeyInput] = useState(data.settings?.translateApiKey || '')
   const [testResult, setTestResult] = useState(null)
   const [testing, setTesting] = useState(false)
-  const onNative = Capacitor.isNativePlatform()
+  const onNative = isAndroid()
   const translateEnabled = !!data.settings?.translateEnabled
 
   const clearOptions = [

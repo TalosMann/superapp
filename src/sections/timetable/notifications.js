@@ -12,10 +12,10 @@
  * (We never need to read them back individually — we always cancel-all.)
  */
 
-import { Capacitor } from '@capacitor/core'
 import { DAY_WEEKDAY, CATEGORY_BY_ID } from './data.js'
+import { isAndroid } from '../../platform.js'
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 // Each scheduled notification needs a 32-bit int ID. We just use a counter
 // that resets each rescheduleAll — the cancel-all-then-reschedule pattern

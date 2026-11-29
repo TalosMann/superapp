@@ -4,18 +4,31 @@
  * only; web/dev bypasses this entirely upstream in App.jsx.
  *
  * States:
- *   'checking'  — running ensureEncryptedStorage() (fast no-op after first
- *                 successful run; only does real work once, ever)
+ *   'checking'  — running ensureEncryptedStorage() then, if Drive sync is
+ *                 connected, a bounded runLaunchSync() pull (fast no-op
+ *                 after first successful migration run; only does real
+ *                 migration work once, ever)
  *   'error'     — migration failed; old data is untouched, offers retry
- *   'setup'     — no PIN exists yet (first run after migration) — create one
+ *   'setup'     — no PIN exists yet and it hasn't been explicitly skipped —
+ *                 create one, or skip ("don't use a PIN", see pinAuth.js's
+ *                 isLockSkipped/setLockSkipped). A skip bypasses straight to
+ *                 onUnlock() on this and every later launch, same as the
+ *                 'locked' PIN-verified path.
  *   'locked'    — PIN exists — enter it
  *   (unlocked — this component stops rendering, App.jsx shows the real app)
+ *
+ * The launch-time sync pull runs here, before the PIN screen resolves and
+ * (more importantly) before App.jsx mounts the module tree — each section
+ * autosaves its local state on mount via its own useEffect, so pulling
+ * remote data first avoids a race where that mount-time autosave re-pushes
+ * stale local data before the pull has landed.
  */
 
 import { useState, useEffect, useCallback } from 'react'
 import { T } from './theme.js'
 import { ensureEncryptedStorage } from './migration.js'
-import { hasPinSet, setupPin, verifyPin } from './pinAuth.js'
+import { hasPinSet, setupPin, verifyPin, isLockSkipped, setLockSkipped } from './pinAuth.js'
+import { runLaunchSync } from './syncEngine.js'
 
 // ── PIN Pad ────────────────────────────────────────────────────────────────
 
@@ -78,6 +91,11 @@ function SetupPIN({ onDone }) {
     }
   }
 
+  async function handleSkip() {
+    await setLockSkipped(true)
+    onDone()
+  }
+
   return (
     <div style={{ textAlign: 'center' }}>
       <div style={{ fontSize: 16, fontWeight: 600, color: T.text, marginBottom: 8 }}>
@@ -88,6 +106,13 @@ function SetupPIN({ onDone }) {
       </div>
       {err && <div style={{ fontSize: 13, color: T.bad, marginBottom: 16 }}>{err}</div>}
       <PinPad value={step === 'create' ? first : second} onChange={step === 'create' ? handleFirst : handleSecond} />
+      {step === 'create' && (
+        <button onClick={handleSkip} style={{
+          marginTop: 28, background: 'transparent', border: 'none', color: T.text3,
+          fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+          textDecoration: 'underline',
+        }}>Skip — don't use a PIN</button>
+      )}
     </div>
   )
 }
@@ -144,9 +169,16 @@ export default function LockScreen({ onUnlock }) {
       setMode('error')
       return
     }
+    // Best-effort — a slow/failed/timed-out pull falls back to local data
+    // rather than blocking the user out of the app.
+    await runLaunchSync({ onProgress: setStatusMsg }).catch(() => {})
     const exists = await hasPinSet()
-    setMode(exists ? 'locked' : 'setup')
-  }, [])
+    if (exists) { setMode('locked'); return }
+    // No PIN set — either genuinely first run (needs setup) or the person
+    // previously chose to skip it (go straight through, same as unlocked).
+    if (await isLockSkipped()) { onUnlock(); return }
+    setMode('setup')
+  }, [onUnlock])
 
   useEffect(() => { runStartup() }, [runStartup])
 

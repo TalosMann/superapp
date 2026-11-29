@@ -1,8 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+      allowBackup MUST stay false. Android's OS-level app-data backup/restore
+      (which is what Smart Switch's device-to-device app-data transfer uses
+      under the hood) puts @capacitor-community/sqlite's native connection
+      tracking into a broken state on Android 13+ — every createConnection
+      call then fails with a generic "CapacitorSQLitePlugin: null" error,
+      even for a brand-new database with no file on disk at all (confirmed
+      by testing on a real device). See
+      https://github.com/capacitor-community/sqlite/issues/603.
+      This app already has its own real data-portability story — JSON
+      export/import (backup.js) and optional Google Drive sync
+      (syncEngine.js) — so losing OS-level backup here costs nothing.
+    -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -22,6 +35,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Google Drive OAuth redirect (com.superapp.app:/oauth2redirect) — see driveSync.js -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.superapp.app" />
+            </intent-filter>
+
         </activity>
 
         <provider
@@ -38,4 +59,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Photo food-logging is optional; don't hide the app from camera-less devices -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

@@ -32,10 +32,10 @@
  * worth having — neither should be oversold as more than it is.
  */
 
-import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
+import { isAndroid } from './platform.js'
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 const OLD_DB_NAME = 'personal'
 const NEW_DB_NAME = 'personal_secure'

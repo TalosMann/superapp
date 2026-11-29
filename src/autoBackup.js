@@ -26,9 +26,9 @@
  * Versioned filenames: personal-backup-2026-05-13.json
  */
 
-import { Capacitor } from '@capacitor/core'
 import { buildBackup, buildFilename, writeNative, exportNative } from './backup.js'
 import { Storage } from './storage.js'
+import { isAndroid } from './platform.js'
 
 const KEY_FREQUENCY = 'personal.backup.frequency'   // 'off'|'daily'|'weekly'|'monthly'
 const KEY_LAST_AUTO = 'personal.backup.lastAuto'    // ISO timestamp
@@ -38,7 +38,7 @@ const IDB_NAME = 'personal-fs'
 const IDB_STORE = 'handles'
 const IDB_KEY_DIR = 'backupDir'
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 // ── IndexedDB helpers for storing the directory handle (web only) ───────────
 

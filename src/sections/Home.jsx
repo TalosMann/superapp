@@ -9,19 +9,26 @@
  */
 
 import { useState, useEffect } from 'react'
-import { Capacitor } from '@capacitor/core'
+import { isAndroid } from '../platform.js'
 import { T, S } from '../theme.js'
-import { Confirm, ProgressBar } from '../shared.jsx'
+import { Confirm, ProgressBar, Toggle } from '../shared.jsx'
 import Icon from '../Icon.jsx'
-import { exportBackup, pickBackupFile, validateBackup, restoreBackup, getStorageStats } from '../backup.js'
+import { exportBackup, writeNative, pickBackupFile, validateBackup, restoreBackup, getStorageStats } from '../backup.js'
+import { transactionsToCsv, BUILTIN_CATEGORIES } from './finance/data.js'
 import {
   checkAndRun, getFrequency, setFrequency, getLastAutoBackup,
   pickBackupDirectory, clearBackupDirectory, getBackupDirectoryLabel,
-  writeBackupToDestination, fsApiSupported, FREQUENCIES,
+  writeBackupToDestination, getWritableBackupDir, fsApiSupported, FREQUENCIES,
 } from '../autoBackup.js'
 import { loadJSON, KEYS } from '../storage.js'
 import { isStorageEncrypted } from '../migration.js'
-import { verifyPin, setupPin } from '../pinAuth.js'
+import { verifyPin, setupPin, hasPinSet, clearPin, setLockSkipped } from '../pinAuth.js'
+import { getGlobalSettings, setGlobalSettings } from '../settings.js'
+import { testApiKey as testClaudeApiKey } from '../claudeApi.js'
+import {
+  connect as syncConnect, disconnect as syncDisconnect, syncNow,
+  getStatus as getSyncStatus, dismissConflict,
+} from '../syncEngine.js'
 import { fmtTime, timeToMin, getTodayDayName, fmtDateLong } from '../utils.js'
 import { CATEGORY_BY_ID } from './timetable/data.js'
 import { TIERS } from './goals/data.js'
@@ -348,14 +355,84 @@ function SettingsView() {
   const [lastAuto, setLastAuto] = useState(null)
   const [dirLabel, setDirLabel] = useState(null)
   const fsSupported = fsApiSupported()
-  const onNative = Capacitor.isNativePlatform()
+  const onNative = isAndroid()
   const [encrypted, setEncrypted] = useState(false)
   const [showChangePin, setShowChangePin] = useState(false)
+  const [pinEnabled, setPinEnabled] = useState(true)
+  const [showTurnOffPinConfirm, setShowTurnOffPinConfirm] = useState(false)
 
-  useEffect(() => { refreshStats(); refreshBackupSettings(); isStorageEncrypted().then(setEncrypted) }, [])
+  // Claude API settings
+  const [claudeEnabled, setClaudeEnabledState] = useState(false)
+  const [claudeKeyInput, setClaudeKeyInput] = useState('')
+  const [claudeTesting, setClaudeTesting] = useState(false)
+  const [claudeTestResult, setClaudeTestResult] = useState(null)
+
+  // Drive sync state
+  const [syncStatus, setSyncStatus] = useState({ connected: false, lastSyncedAt: null, conflict: null })
+  const [syncBusy, setSyncBusy] = useState(false)
+  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false)
+
+  useEffect(() => {
+    refreshStats(); refreshBackupSettings(); isStorageEncrypted().then(setEncrypted); refreshSyncStatus()
+    hasPinSet().then(setPinEnabled)
+    getGlobalSettings().then(s => { setClaudeEnabledState(s.claudeEnabled); setClaudeKeyInput(s.claudeApiKey) })
+  }, [])
+
+  async function toggleClaudeEnabled() {
+    const next = !claudeEnabled
+    setClaudeEnabledState(next)
+    setClaudeTestResult(null)
+    await setGlobalSettings({ claudeEnabled: next })
+  }
+
+  async function handleTurnOffPin() {
+    await clearPin()
+    await setLockSkipped(true)
+    setPinEnabled(false)
+    setShowTurnOffPinConfirm(false)
+    flash('success', 'PIN lock turned off')
+  }
 
   async function refreshStats() {
     setStats(await getStorageStats())
+  }
+
+  async function refreshSyncStatus() {
+    setSyncStatus(await getSyncStatus())
+  }
+
+  async function handleSyncConnect() {
+    try {
+      await syncConnect()
+    } catch (err) {
+      flash('error', `Couldn't start Google sign-in: ${err.message}`)
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncBusy(true)
+    try {
+      const result = await syncNow()
+      await refreshSyncStatus()
+      if (result.ran) flash('success', result.direction === 'push' ? 'Synced — pushed local changes' : 'Synced — pulled newer data')
+      else if (result.reason === 'up-to-date') flash('success', 'Already up to date')
+      else if (result.reason === 'error') flash('error', `Sync failed: ${result.error?.message || result.error}`)
+      else flash('error', 'Sync did not complete — try again')
+    } finally { setSyncBusy(false) }
+  }
+
+  async function handleSyncDisconnect() {
+    setSyncBusy(true)
+    try {
+      await syncDisconnect()
+      await refreshSyncStatus()
+      flash('success', 'Disconnected from Google Drive')
+    } finally { setSyncBusy(false); setShowDisconnectConfirm(false) }
+  }
+
+  async function handleDismissConflict() {
+    await dismissConflict()
+    await refreshSyncStatus()
   }
 
   async function refreshBackupSettings() {
@@ -401,7 +478,56 @@ function SettingsView() {
         : result.location === 'directory'
           ? 'chosen folder'
           : 'Downloads'
-      flash('success', `Saved ${result.filename} to ${where} (${formatBytes(result.size)})`)
+
+      // Bonus artifact alongside the JSON backup — spreadsheet-friendly, for
+      // opening in Excel/Sheets rather than restoring into the app. Written
+      // silently (no separate share-sheet prompt) so a manual export stays a
+      // single user-facing action; failure here shouldn't fail the backup
+      // that already succeeded above.
+      let csvFilename = null
+      try {
+        const finData = await loadJSON(KEYS.FIN_DATA, null)
+        const transactions = finData?.transactions || []
+        if (transactions.length) {
+          const categories = finData?.categories || BUILTIN_CATEGORIES
+          const csv = transactionsToCsv(transactions, categories)
+          const date = new Date().toISOString().split('T')[0]
+          csvFilename = `finance-transactions-${date}.csv`
+          if (onNative) {
+            await writeNative(csvFilename, csv)
+          } else {
+            // Mirror writeBackupToDestination's web path exactly, so the CSV
+            // lands next to the JSON — chosen directory first, Downloads
+            // only as a fallback when no directory is set (or the write to
+            // it fails).
+            let wroteToDir = false
+            const dir = await getWritableBackupDir()
+            if (dir) {
+              try {
+                const fileHandle = await dir.getFileHandle(csvFilename, { create: true })
+                const writable = await fileHandle.createWritable()
+                await writable.write(csv)
+                await writable.close()
+                wroteToDir = true
+              } catch (dirErr) {
+                console.warn('[export] CSV directory write failed, falling back to download:', dirErr)
+              }
+            }
+            if (!wroteToDir) {
+              const blob = new Blob([csv], { type: 'text/csv' })
+              const url = URL.createObjectURL(blob)
+              const a = document.createElement('a')
+              a.href = url; a.download = csvFilename
+              document.body.appendChild(a); a.click(); document.body.removeChild(a)
+              setTimeout(() => URL.revokeObjectURL(url), 1000)
+            }
+          }
+        }
+      } catch (csvErr) {
+        console.error('[export] finance CSV export failed (backup itself still succeeded):', csvErr)
+      }
+
+      flash('success', `Saved ${result.filename}${csvFilename ? ` + ${csvFilename}` : ''} to ${where} (${formatBytes(result.size)})`)
     } catch (err) {
       flash('error', `Export failed: ${err.message}`)
     } finally { setBusy(false) }
@@ -468,26 +594,147 @@ function SettingsView() {
         )}
       </div>
 
+      <div style={{ fontSize: 11, fontWeight: 700, color: T.text3, textTransform: 'uppercase', letterSpacing: '.05em', margin: '20px 4px 8px' }}>Claude API (optional)</div>
+      <div style={{ ...S.card }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ color: T.analysis }}><Icon name="sparkle" size={18} /></div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>Claude features</div>
+          </div>
+          <Toggle on={claudeEnabled} onChange={toggleClaudeEnabled} color={T.analysis} />
+        </div>
+        <div style={{ fontSize: 12, color: T.text3, marginBottom: 12, lineHeight: 1.4 }}>
+          Off by default. Powers two optional features: Nutrition's food-photo
+          estimator (sends a photo you take) and the Analysis page (sends a
+          snapshot of your finance, nutrition, timetable, gym, and goals data
+          when you ask it something) — neither happens automatically, only when
+          you actively use them. Requires your own Anthropic API key
+          (console.anthropic.com). Stored locally on this device, unencrypted,
+          same as the Google Translate key in Finance settings.
+        </div>
+        {claudeEnabled && (<>
+          <input
+            type="password"
+            placeholder="Paste your Anthropic API key"
+            value={claudeKeyInput}
+            onChange={e => { setClaudeKeyInput(e.target.value); setClaudeTestResult(null) }}
+            onBlur={() => setGlobalSettings({ claudeApiKey: claudeKeyInput })}
+            style={{
+              background: T.bg3, border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 12px',
+              color: T.text, fontSize: 13, width: '100%', fontFamily: 'inherit', outline: 'none',
+              marginBottom: 10, boxSizing: 'border-box',
+            }}
+          />
+          <button disabled={claudeTesting || !claudeKeyInput} onClick={async () => {
+            await setGlobalSettings({ claudeApiKey: claudeKeyInput })
+            setClaudeTesting(true); setClaudeTestResult(null)
+            const r = await testClaudeApiKey(claudeKeyInput)
+            setClaudeTestResult(r)
+            setClaudeTesting(false)
+          }} style={{
+            width: '100%', background: 'transparent', border: `1px solid ${T.border}`, borderRadius: 10,
+            padding: 10, color: T.text2, fontSize: 13, fontWeight: 600,
+            cursor: claudeTesting ? 'wait' : 'pointer', fontFamily: 'inherit', opacity: !claudeKeyInput ? 0.5 : 1,
+          }}>{claudeTesting ? 'Testing…' : 'Test connection'}</button>
+          {claudeTestResult && (
+            <div style={{ fontSize: 12, marginTop: 8, color: claudeTestResult.ok ? T.good : T.bad, lineHeight: 1.4 }}>
+              {claudeTestResult.ok ? `✓ Working — Claude replied "${claudeTestResult.sample}"` : `✗ ${claudeTestResult.error}`}
+            </div>
+          )}
+        </>)}
+      </div>
+
       {onNative && (<>
         <div style={{ fontSize: 11, fontWeight: 700, color: T.text3, textTransform: 'uppercase', letterSpacing: '.05em', margin: '20px 4px 8px' }}>Security</div>
         <div style={{ ...S.card }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 14 }}>
-            <div style={{ color: T.accent, marginTop: 2 }}><Icon name="check" size={18} /></div>
+            <div style={{ color: pinEnabled ? T.accent : T.text3, marginTop: 2 }}>
+              <Icon name={pinEnabled ? 'check' : 'lock'} size={18} />
+            </div>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>App lock</div>
               <div style={{ fontSize: 12, color: T.text3, marginTop: 2, lineHeight: 1.4 }}>
-                PIN required on launch and after 30s in the background.
+                {pinEnabled
+                  ? 'PIN required on launch and after 1hr in the background.'
+                  : 'No PIN — the app opens straight to your data on launch.'}
                 {encrypted
                   ? ' Storage is encrypted at rest.'
                   : ' Storage encryption status unknown — restart the app once if this persists.'}
               </div>
             </div>
           </div>
-          <button onClick={() => setShowChangePin(true)} style={{
-            width: '100%', background: 'transparent', border: `1px solid ${T.border}`,
-            borderRadius: 10, padding: 11, color: T.text, fontSize: 13, fontWeight: 600,
-            cursor: 'pointer', fontFamily: 'inherit',
-          }}>Change PIN</button>
+          {pinEnabled ? (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => setShowChangePin(true)} style={{
+                flex: 1, background: 'transparent', border: `1px solid ${T.border}`,
+                borderRadius: 10, padding: 11, color: T.text, fontSize: 13, fontWeight: 600,
+                cursor: 'pointer', fontFamily: 'inherit',
+              }}>Change PIN</button>
+              <button onClick={() => setShowTurnOffPinConfirm(true)} style={{
+                flex: 1, background: 'transparent', border: `1px solid ${T.bad}`,
+                borderRadius: 10, padding: 11, color: T.bad, fontSize: 13, fontWeight: 600,
+                cursor: 'pointer', fontFamily: 'inherit',
+              }}>Turn off PIN</button>
+            </div>
+          ) : (
+            <button onClick={() => setShowChangePin(true)} style={{
+              width: '100%', background: T.accent, border: 'none',
+              borderRadius: 10, padding: 11, color: '#031018', fontSize: 13, fontWeight: 700,
+              cursor: 'pointer', fontFamily: 'inherit',
+            }}>Turn on PIN lock</button>
+          )}
+        </div>
+
+        <div style={{ fontSize: 11, fontWeight: 700, color: T.text3, textTransform: 'uppercase', letterSpacing: '.05em', margin: '20px 4px 8px' }}>Sync</div>
+        <div style={{ ...S.card }}>
+          {syncStatus.conflict && (
+            <div style={{
+              background: 'rgba(251,191,36,0.12)', border: '1px solid #fbbf24',
+              borderRadius: 10, padding: 10, marginBottom: 12, fontSize: 12, color: T.text2, lineHeight: 1.5,
+            }}>
+              <div style={{ fontWeight: 700, marginBottom: 2 }}>Sync conflict resolved</div>
+              Both this device and another had unsynced changes — kept the newer one
+              ({syncStatus.conflict.winner === 'local' ? 'this device' : 'the other device'} won).
+              Worth double-checking nothing important from the other side was lost.
+              <div>
+                <button onClick={handleDismissConflict} style={{
+                  marginTop: 8, background: 'transparent', border: 'none', color: T.accent,
+                  fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', padding: 0,
+                }}>Dismiss</button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 14 }}>
+            <div style={{ color: T.accent, marginTop: 2 }}><Icon name="check" size={18} /></div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>Google Drive sync</div>
+              <div style={{ fontSize: 12, color: T.text3, marginTop: 2, lineHeight: 1.4 }}>
+                {syncStatus.connected
+                  ? (syncStatus.lastSyncedAt ? `Last synced ${relativeTime(syncStatus.lastSyncedAt)}` : 'Connected — not yet synced')
+                  : 'Keep this device and others in sync automatically as you edit.'}
+              </div>
+            </div>
+          </div>
+
+          {syncStatus.connected ? (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={handleSyncNow} disabled={syncBusy} style={{
+                flex: 1, background: T.accent, border: 'none', borderRadius: 10, padding: 11,
+                color: '#0a0e15', fontSize: 13, fontWeight: 700, cursor: syncBusy ? 'wait' : 'pointer',
+                fontFamily: 'inherit', opacity: syncBusy ? 0.6 : 1,
+              }}>{syncBusy ? 'Syncing…' : 'Sync now'}</button>
+              <button onClick={() => setShowDisconnectConfirm(true)} disabled={syncBusy} style={{
+                flex: 1, background: 'transparent', border: `1px solid ${T.border}`, borderRadius: 10, padding: 11,
+                color: T.text, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+              }}>Disconnect</button>
+            </div>
+          ) : (
+            <button onClick={handleSyncConnect} style={{
+              width: '100%', background: T.accent, border: 'none', borderRadius: 10, padding: 11,
+              color: '#0a0e15', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
+            }}>Connect Google Drive</button>
+          )}
         </div>
       </>)}
 
@@ -539,7 +786,8 @@ function SettingsView() {
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 14, fontWeight: 700, color: T.text }}>Export everything</div>
             <div style={{ fontSize: 12, color: T.text3, marginTop: 2, lineHeight: 1.4 }}>
-              Manually saves a JSON file with all modules' data to the destination above.
+              Manually saves a JSON file with all modules' data to the destination above,
+              plus a spreadsheet-friendly CSV of your Finance transactions.
             </div>
           </div>
         </div>
@@ -634,13 +882,41 @@ function SettingsView() {
         />
       )}
 
-      {showChangePin && <ChangePinModal onClose={() => setShowChangePin(false)} />}
+      {showChangePin && (
+        <ChangePinModal
+          onClose={() => setShowChangePin(false)}
+          hasExistingPin={pinEnabled}
+          onSuccess={() => setPinEnabled(true)}
+        />
+      )}
+
+      {showTurnOffPinConfirm && (
+        <Confirm
+          title="Turn off PIN lock?"
+          message="Anyone with access to this device will be able to open the app and see your data — no PIN, no prompt on launch. You can turn it back on any time."
+          onCancel={() => setShowTurnOffPinConfirm(false)}
+          onConfirm={handleTurnOffPin}
+          danger={true}
+          confirmLabel="Turn off"
+        />
+      )}
+
+      {showDisconnectConfirm && (
+        <Confirm
+          title="Disconnect Google Drive?"
+          message="This device will stop syncing. Your data stays on this device untouched — you can reconnect any time."
+          onCancel={() => setShowDisconnectConfirm(false)}
+          onConfirm={handleSyncDisconnect}
+          danger={true}
+          confirmLabel="Disconnect"
+        />
+      )}
     </div>
   )
 }
 
-function ChangePinModal({ onClose }) {
-  const [step, setStep] = useState('verify') // 'verify' | 'create' | 'confirm'
+function ChangePinModal({ onClose, hasExistingPin = true, onSuccess }) {
+  const [step, setStep] = useState(hasExistingPin ? 'verify' : 'create') // 'verify' | 'create' | 'confirm'
   const [current, setCurrent] = useState('')
   const [first, setFirst] = useState('')
   const [second, setSecond] = useState('')
@@ -673,6 +949,7 @@ function ChangePinModal({ onClose }) {
     await setupPin(second)
     setBusy(false)
     setDone(true)
+    onSuccess?.()
     setTimeout(onClose, 1200)
   }
 
@@ -691,7 +968,7 @@ function ChangePinModal({ onClose }) {
         {done ? (
           <div style={{ textAlign: 'center', padding: '20px 0' }}>
             <div style={{ fontSize: 32, marginBottom: 10 }}>✓</div>
-            <div style={{ color: T.good, fontWeight: 700 }}>PIN changed</div>
+            <div style={{ color: T.good, fontWeight: 700 }}>{hasExistingPin ? 'PIN changed' : 'PIN turned on'}</div>
           </div>
         ) : (<>
           <div style={{ fontSize: 16, fontWeight: 700, color: T.text, marginBottom: 6 }}>

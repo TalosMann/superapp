@@ -2,9 +2,8 @@
  * translateAlipay.js — Best-effort Chinese → English translation for Alipay
  * transaction descriptions.
  *
- * This file is the OFFLINE layer — a deterministic, no-network translator
- * built from real patterns observed in actual Alipay cashbook exports. It
- * always runs, with no opt-in needed, and is tried first regardless of
+ * This file is the OFFLINE layer — a deterministic, no-network translator.
+ * It always runs, with no opt-in needed, and is tried first regardless of
  * whether the (separate, opt-in) translateApi.js layer is enabled:
  *
  *   1. PATTERN_RULES — regex rules for templated, machine-generated note
@@ -17,16 +16,91 @@
  *      e-commerce product titles) that won't recur in the same form, so
  *      pattern/brand matching can't help — translated by hand from the
  *      specific file this was built against.
+ *   4. CC-CEDICT — a bundled, general-purpose Chinese-English dictionary
+ *      (~120k entries, public/cedict.json, CC BY-SA 4.0 license from MDBG/
+ *      cc-cedict.org) as a last-resort word-level gloss for text none of the
+ *      above recognize. Greedy longest-match segmentation over the known
+ *      vocabulary — not a real translator (no grammar/word-order handling),
+ *      so it's only used when it manages to gloss a solid majority of the
+ *      text; a mostly-unmatched result is discarded in favor of leaving the
+ *      original Chinese untouched, same philosophy as the layers above.
+ *      Loaded lazily (see loadCedict() below) since it's a multi-MB asset —
+ *      never blocks app startup, and callers that need it ready
+ *      (importAlipayFile, retranslateAlipayTransactions) await it first.
  *
- * Anything none of these three layers recognize is left untouched in the
+ * Anything none of these four layers recognize is left untouched in the
  * original Chinese, rather than guessed at — a wrong translation is worse
  * than no translation in a financial record. The opt-in API layer
  * (translateApi.js) picks up from here for anything still untranslated, if
- * the person has enabled it; this file has no network dependency itself and
- * works the same with or without that layer turned on.
+ * the person has enabled it; this file has no required network dependency
+ * itself and works the same (minus the CC-CEDICT layer) offline.
  */
 
 import { translateBatch } from './translateApi.js'
+
+// ── CC-CEDICT (lazy-loaded) ──────────────────────────────────────────────────
+
+let cedictMap = null
+let cedictLoadPromise = null
+
+function loadCedict() {
+  if (!cedictLoadPromise) {
+    cedictLoadPromise = fetch('/cedict.json')
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json() })
+      .then(obj => { cedictMap = new Map(Object.entries(obj)) })
+      .catch(e => { console.error('[finance/translateAlipay] CC-CEDICT load failed:', e); cedictMap = null })
+  }
+  return cedictLoadPromise
+}
+
+// Fire-and-forget at module load — by the time a user actually opens an
+// import dialog, this has usually already resolved in the background.
+loadCedict()
+
+/**
+ * Await this before any batch of translateDesc() calls that need CC-CEDICT
+ * to be ready (rather than best-effort-whatever's-loaded-so-far).
+ */
+export function ensureCedictLoaded() {
+  return loadCedict()
+}
+
+const MAX_CEDICT_WORD_LEN = 8       // CC-CEDICT's common entries rarely exceed this
+const MIN_CEDICT_MATCH_LEN = 1      // single-character CC-CEDICT senses are often the
+                                     // wrong one out of context — the worst, highest-
+                                     // frequency offenders are patched via the build
+                                     // script's OVERRIDES map rather than excluded outright
+const MIN_GLOSS_COVERAGE = 0.6      // skip the gloss if under 60% of chars matched
+
+/**
+ * Greedy longest-match-first segmentation over the CC-CEDICT vocabulary.
+ * Returns a space-joined best-effort gloss, or null if too little of the
+ * text was recognized to be worth showing (better to leave it in Chinese
+ * than hand back a mostly-untranslated, garbled mix).
+ */
+function cedictGloss(text) {
+  if (!cedictMap) return null
+  const parts = []
+  let matchedChars = 0
+  let i = 0
+  while (i < text.length) {
+    let matched = null, matchLen = 0
+    for (let len = Math.min(MAX_CEDICT_WORD_LEN, text.length - i); len >= MIN_CEDICT_MATCH_LEN; len--) {
+      const candidate = text.slice(i, i + len)
+      if (cedictMap.has(candidate)) { matched = cedictMap.get(candidate); matchLen = len; break }
+    }
+    if (matched) {
+      parts.push(matched)
+      matchedChars += matchLen
+      i += matchLen
+    } else {
+      parts.push(text[i])
+      i += 1
+    }
+  }
+  if (matchedChars / text.length < MIN_GLOSS_COVERAGE) return null
+  return parts.join(' ').replace(/\s+/g, ' ').trim()
+}
 
 // ── 1. Pattern rules (regex → translator function) ─────────────────────────
 // Tried in order, most specific first. Each entry: [regex, fn(match) => string]
@@ -266,6 +340,9 @@ export function translateDesc(text) {
   const branded = translateBrand(text)
   if (branded !== text) return branded
 
+  const glossed = cedictGloss(text)
+  if (glossed) return glossed
+
   return text // untranslated — left as-is rather than guessed
 }
 
@@ -297,6 +374,7 @@ export function reextractNoteFromSourceKey(sourceKey) {
  * Returns { updated: [...transactions], changed: number }
  */
 export async function retranslateAlipayTransactions(transactions, translateOptions = {}) {
+  await ensureCedictLoaded()
   let changed = 0
   const updated = transactions.map(t => {
     if (t.source !== 'alipay') return t

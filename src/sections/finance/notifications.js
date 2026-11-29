@@ -20,9 +20,9 @@
  * for the equivalent UI-facing calculation.
  */
 
-import { Capacitor } from '@capacitor/core'
+import { isAndroid } from '../../platform.js'
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 let _idCounter = 1
 function nextNotifId() {

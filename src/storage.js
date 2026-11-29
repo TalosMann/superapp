@@ -15,10 +15,10 @@
  *   personal.pin         — SHA-256 PIN hash
  */
 
-import { Capacitor } from '@capacitor/core'
 import { Device } from '@capacitor/device'
+import { isAndroid } from './platform.js'
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 async function getPassphrase() {
   try {
@@ -93,6 +93,13 @@ function badKey(key, op) {
   return false
 }
 
+// Fires after every successful Storage.set of a non-sync key, so syncEngine.js
+// can mark local data dirty and schedule a debounced push — a registration
+// callback rather than a direct import, so this file doesn't have to know
+// about sync at all and there's no storage.js <-> syncEngine.js circularity.
+let _syncHook = null
+export function _setSyncHook(fn) { _syncHook = fn }
+
 export const Storage = {
   async get(key) {
     if (badKey(key, 'get')) return null
@@ -108,13 +115,17 @@ export const Storage = {
   },
   async set(key, value) {
     if (badKey(key, 'set')) return
-    if (!isNative()) { localStorage.setItem(key, value); return }
-    try {
-      const db = await getDB()
-      await db.run('INSERT OR REPLACE INTO store (key, value) VALUES (?, ?)', [key, value])
-    } catch (e) {
-      console.error('[Storage.set] failed for', key, ':', e?.message || e)
+    if (!isNative()) { localStorage.setItem(key, value) }
+    else {
+      try {
+        const db = await getDB()
+        await db.run('INSERT OR REPLACE INTO store (key, value) VALUES (?, ?)', [key, value])
+      } catch (e) {
+        console.error('[Storage.set] failed for', key, ':', e?.message || e)
+        return
+      }
     }
+    if (_syncHook && !key.startsWith('personal.sync.')) _syncHook(key)
   },
   async remove(key) {
     if (badKey(key, 'remove')) return
@@ -178,4 +189,15 @@ export const KEYS = {
   // Global
   SETTINGS: 'personal.settings',
   PIN_HASH: 'personal.pin',
+  // Drive sync — excluded from backup.js exports/restores (see ALL_KEYS there)
+  SYNC_ENABLED: 'personal.sync.enabled',
+  SYNC_ACCESS_TOKEN: 'personal.sync.accessToken',
+  SYNC_ACCESS_TOKEN_EXPIRES: 'personal.sync.accessTokenExpires',
+  SYNC_REFRESH_TOKEN: 'personal.sync.refreshToken',
+  SYNC_DRIVE_FILE_ID: 'personal.sync.driveFileId',
+  SYNC_LOCAL_DIRTY_AT: 'personal.sync.localDirtyAt',
+  SYNC_LAST_SYNCED_AT: 'personal.sync.lastSyncedAt',
+  SYNC_LAST_CONFLICT: 'personal.sync.lastConflict',
+  SYNC_OAUTH_VERIFIER: 'personal.sync.oauthVerifier', // in-flight PKCE code_verifier
+  SYNC_OAUTH_STATE: 'personal.sync.oauthState',       // in-flight PKCE state
 }

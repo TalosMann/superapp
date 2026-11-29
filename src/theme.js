@@ -27,6 +27,7 @@ export const T = {
   nutrition: '#f59e0b',  // amber — nutrition
   gym:       '#ef4444',  // red — gym
   goals:     '#34d399',  // green — goals
+  analysis:  '#a78bfa',  // violet — analysis
   badges:    '#fbbf24',  // gold — badges
 
   // Semantic

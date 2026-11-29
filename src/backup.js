@@ -8,8 +8,8 @@
  * tagged with a version number for future migrations.
  */
 
-import { Capacitor } from '@capacitor/core'
 import { Storage, KEYS } from './storage.js'
+import { isAndroid } from './platform.js'
 
 const BACKUP_VERSION = 1
 const APP_TAG = 'personal-superapp'
@@ -17,9 +17,13 @@ const APP_TAG = 'personal-superapp'
 // All keys we know about. Listed explicitly rather than "everything starting
 // with personal." so we have a single source of truth and don't accidentally
 // export stale or unrelated localStorage entries.
-const ALL_KEYS = Object.values(KEYS)
+//
+// SYNC_* keys are deliberately excluded — they hold Drive OAuth tokens, not
+// app data. They must never ride along in an exported backup file (which the
+// user may share/store elsewhere) or get wiped by restoreBackup().
+const ALL_KEYS = Object.values(KEYS).filter(k => !k.startsWith('personal.sync.'))
 
-const isNative = () => Capacitor.isNativePlatform()
+const isNative = isAndroid
 
 // ── Native helpers ──────────────────────────────────────────────────────────
 
@@ -189,38 +193,47 @@ export function validateBackup(obj) {
 export async function restoreBackup(backupData) {
   console.log('[restore] START — keys in backup:', Object.keys(backupData).length)
 
-  // Wipe known keys first
+  // Wipe known keys first. Storage.remove() never throws on a failed native
+  // delete (same reasoning as the write loop below), so check it actually
+  // took rather than trust it — a key that fails to clear here would leave
+  // stale pre-restore data behind, silently breaking "restore replaces
+  // everything."
   console.log('[restore] wiping', ALL_KEYS.length, 'known keys...')
   for (const key of ALL_KEYS) {
-    try {
-      await Storage.remove(key)
-    } catch (e) {
-      console.error('[restore] FAILED to remove', key, e)
-      throw e
+    await Storage.remove(key)
+    if ((await Storage.get(key)) !== null) {
+      throw new Error(
+        `Restore failed while clearing "${key}" — the on-device database ` +
+        `didn't accept the change. Try restarting the app and restoring again.`
+      )
     }
   }
   console.log('[restore] wipe complete')
 
-  // Write each backup entry
+  // Write each backup entry, then read it straight back and compare.
+  // Storage.set() never throws on a failed native write — by design, so a
+  // transient storage hiccup during normal use doesn't crash the app — which
+  // means silently doing nothing is indistinguishable from succeeding unless
+  // we check. A restore is exactly the moment that distinction matters: it's
+  // reporting "your data is back" to someone who's trusting it, so verify
+  // for real rather than assume, same as migration.js does after its own
+  // one-time copy.
   let written = 0
   for (const [key, value] of Object.entries(backupData)) {
     const raw = typeof value === 'string' ? value : JSON.stringify(value)
-    console.log('[restore] writing', key, '(' + raw.length + ' chars)')
-    try {
-      await Storage.set(key, raw)
-      written++
-    } catch (e) {
-      console.error('[restore] FAILED to write', key, e)
-      throw e
+    await Storage.set(key, raw)
+    const check = await Storage.get(key)
+    if (check !== raw) {
+      throw new Error(
+        `Restore failed while writing "${key}" — the write didn't stick ` +
+        `(this usually means the on-device database is in a bad state, ` +
+        `not that your backup file is bad). Nothing else was touched ` +
+        `beyond this key; try restarting the app and restoring again.`
+      )
     }
+    written++
   }
-  console.log('[restore] DONE — wrote', written, 'keys')
-
-  // Verify a write went through by reading one back
-  if (backupData['personal.timetable.events']) {
-    const check = await Storage.get('personal.timetable.events')
-    console.log('[restore] verify read of timetable.events — got', check ? check.length + ' chars' : 'NULL')
-  }
+  console.log('[restore] DONE — wrote and verified', written, 'keys')
 }
 
 // ── Stats helper for the UI ─────────────────────────────────────────────────

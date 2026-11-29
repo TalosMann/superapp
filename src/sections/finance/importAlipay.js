@@ -1,9 +1,19 @@
 /**
- * importAlipay.js — Parses Alipay "cashbook" (记账本) CSV exports.
+ * importAlipay.js — Parses Alipay CSV exports.
  *
- * This is Alipay's personal bookkeeping export, not a raw bank-style
- * transaction log — it arrives already categorized into Chinese category
- * names. File format specifics (observed from real exports):
+ * Alipay has two very different personal export formats, both handled here.
+ * parseAlipayCsv() covers the "cashbook" (记账本) export — Alipay's personal
+ * bookkeeping feature, already categorized into Chinese category names.
+ * parseAlipayTransactionDetailCsv() covers the "transaction details"
+ * (交易明细) export — the plain account-history export every Alipay user can
+ * pull with no bookkeeping setup required, so in practice this is the format
+ * most people will actually have. importAlipayFile() sniffs the header line
+ * to detect which one it's looking at and dispatches accordingly; both
+ * parsers produce the same row shape so the rest of the pipeline
+ * (resolveCategoriesForImport / buildImportTransactions) doesn't care which
+ * one ran.
+ *
+ * Format specifics (observed from real exports):
  *
  *   - Encoding: GB18030 (not UTF-8) — caller must decode the raw bytes with
  *     TextDecoder('gb18030') before passing text in here.
@@ -30,14 +40,17 @@
  */
 
 import { uid } from '../../utils.js'
-import { translateDesc } from './translateAlipay.js'
+import { translateDesc, ensureCedictLoaded } from './translateAlipay.js'
 import { translateBatch } from './translateApi.js'
 
-const CHINESE_RE = /[\u4e00-\u9fff]/
+const CHINESE_RE = /[一-鿿]/
 
-const HEADER_PREFIX = '记录时间,分类,收支类型'
+const HEADER_PREFIX = '记录时间,分类,收支类型'          // cashbook (记账本)
+const HEADER_PREFIX_V2 = '交易时间,交易分类,交易对方'    // transaction details (交易明细)
 const FULLWIDTH_COMMA = /，/g
 const EXCLUDED_KIND = '不计收支'
+const CLOSED_STATUS = '交易关闭'
+const GENERIC_PRODUCT_DESC = '商品'
 
 // Alipay category name -> existing Finance builtin category id.
 const CATEGORY_MAP = {
@@ -53,6 +66,21 @@ const CATEGORY_MAP = {
   '退款': 'other',
   '养娃': 'other',
   '金融保险': 'other',
+  '日用百货': 'shopping',
+  '交通出行': 'transport',
+  '餐饮美食': 'food',
+  '文化休闲': 'entertainment',
+  '商业服务': 'other',
+  '服饰装扮': 'shopping',
+  '美容美发': 'shopping',
+  '医疗健康': 'health',
+  '教育培训': 'education',
+  '运动户外': 'health',
+  '数码电器': 'shopping',
+  '信用借还': 'other',
+  '账户存取': 'other',
+  '充值缴费': 'other',
+  '公共服务': 'other',
 }
 
 // Alipay categories with no good existing home — created as custom
@@ -60,7 +88,9 @@ const CATEGORY_MAP = {
 const NEW_CATEGORY_DEFS = {
   '生活服务': { name: 'Life Services', color: '#0d9aff' },
   '酒店旅行': { name: 'Travel', color: '#f97316' },
+  '酒店旅游': { name: 'Travel', color: '#f97316' },
   '转账':    { name: 'Transfers', color: '#64748b' },
+  '转账红包': { name: 'Transfers', color: '#64748b' },
 }
 
 /**
@@ -93,6 +123,65 @@ export function parseAlipayCsv(text) {
 
     const amount = parseFloat(amountRaw.replace(FULLWIDTH_COMMA, ''))
     if (!amount || isNaN(amount) || amount <= 0) continue
+
+    rows.push({
+      date: time.split(' ')[0],
+      desc: translateDesc(note || rawCategory),
+      amount,
+      type: kind === '收入' ? 'income' : 'expense',
+      rawCategory,
+      account,
+      sourceKey: `alipay|${time}|${amountRaw}|${note}`,
+    })
+  }
+  return rows
+}
+
+/**
+ * Parse the "transaction details" (交易明细) export — the plain
+ * account-history export every Alipay user can pull, distinct from the
+ * "cashbook" export parseAlipayCsv() handles. Richer 12-column layout than
+ * the cashbook format, with a separate counterparty field, a product
+ * description field, and a transaction status field with no cashbook
+ * equivalent. Throws if the expected header line can't be found.
+ */
+export function parseAlipayTransactionDetailCsv(text) {
+  const lines = text.split(/\r?\n/)
+  const headerIdx = lines.findIndex(l => l.startsWith(HEADER_PREFIX_V2))
+  if (headerIdx === -1) {
+    throw new Error('Could not find the Alipay transaction-detail header row — is this the right file?')
+  }
+
+  const rows = []
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (!line || !line.trim()) continue
+    const cols = line.split(',')
+    if (cols.length < 9) continue // malformed/short line — skip rather than crash
+
+    const time = cols[0].trim()
+    const rawCategory = cols[1].trim()
+    const counterparty = cols[2].trim()
+    const productDesc = cols[4].trim()
+    const kind = cols[5].trim()
+    const amountRaw = cols[6].trim()
+    const account = cols[7].trim()
+    const status = cols[8].trim()
+
+    if (!time) continue
+    if (kind === EXCLUDED_KIND) continue
+    // A pre-auth hold that never completed (e.g. a ride-hailing prepay
+    // superseded by a separate postpay charge) — distinct from a
+    // legitimate paid-but-pending-delivery purchase (等待确认收货), which
+    // does count since the money actually left the account.
+    if (status === CLOSED_STATUS) continue
+
+    const amount = parseFloat(amountRaw.replace(FULLWIDTH_COMMA, ''))
+    if (!amount || isNaN(amount) || amount <= 0) continue
+
+    // 商品说明 is usually the more useful description, but Alipay sometimes
+    // leaves it as a bare placeholder — fall back to the counterparty name.
+    const note = productDesc && productDesc !== GENERIC_PRODUCT_DESC ? productDesc : counterparty
 
     rows.push({
       date: time.split(' ')[0],
@@ -181,7 +270,16 @@ export function buildImportTransactions(rows, assignment, existingTransactions) 
 export async function importAlipayFile(file, existingCategories, existingTransactions, translateOptions = {}) {
   const buf = await file.arrayBuffer()
   const text = new TextDecoder('gb18030').decode(buf)
-  const rows = parseAlipayCsv(text)
+  await ensureCedictLoaded()
+
+  let rows
+  if (text.includes(HEADER_PREFIX_V2)) {
+    rows = parseAlipayTransactionDetailCsv(text)
+  } else if (text.includes(HEADER_PREFIX)) {
+    rows = parseAlipayCsv(text)
+  } else {
+    throw new Error('Could not recognize this file as an Alipay export (checked both the transaction-detail and cashbook header formats) — is this the right file?')
+  }
   const { newCategories, assignment } = resolveCategoriesForImport(rows, existingCategories)
   const { toInsert, skipped } = buildImportTransactions(rows, assignment, existingTransactions)
 
